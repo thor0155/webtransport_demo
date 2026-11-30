@@ -3,13 +3,14 @@ package handler
 import (
 	"api/internal/frameworks/db"
 	"api/internal/frameworks/errorx"
+	"api/internal/frameworks/realtime"
 	"api/internal/middleware"
 	"api/internal/model"
 	"api/internal/protocol"
-	"api/internal/server/wts"
 	"api/internal/service/auths"
 	"api/internal/service/chats"
 	"api/internal/utils/codectool"
+	"api/internal/utils/sessiontool"
 	"context"
 
 	"github.com/cockroachdb/errors"
@@ -34,17 +35,16 @@ func NewChatController(
 	}
 }
 
-func (c *chatController) Register(registry *wts.MessageHandlerRegistry) {
-	registry.OnDisconnected(c.leave)
-	registry.OnRequest(protocol.RequestTypeChat, middleware.WebtransportErrorReply, c.handleChat)
-	registry.OnRequest(protocol.RequestTypePing, c.handlePing)
-	registry.OnRequest(protocol.RequestTypeChatHistory, middleware.WebtransportErrorReply, c.handleGetHistory)
-
+func (c *chatController) Register(router *realtime.Router) {
+	router.OnDisconnected(c.leave)
+	router.OnStream(protocol.RequestTypeChat, middleware.RealtimeErrorReply, c.handleChat)
+	router.OnStream(protocol.RequestTypePing, c.handlePing)
+	router.OnStream(protocol.RequestTypeChatHistory, middleware.RealtimeErrorReply, c.handleGetHistory)
 }
 
-func (c *chatController) handleGetHistory(ctx wts.Context) error {
+func (c *chatController) handleGetHistory(ctx realtime.Context) error {
 
-	requestPayload := ctx.GetPayload()
+	requestPayload := ctx.Payload()
 
 	var request model.ChatHistoryRequest
 	if err := codectool.Decode(requestPayload, &request); err != nil {
@@ -71,68 +71,81 @@ func (c *chatController) handleGetHistory(ctx wts.Context) error {
 	if responsePayload, err := codectool.Encode(response); err != nil {
 		return errorx.WithCode(err, protocol.ErrorCodeGetHistoryFailure)
 	} else {
-		return ctx.GetSession().SendMessage(protocol.ResponseTypeChatHistory, responsePayload)
+		return ctx.Reply(protocol.ResponseTypeChatHistory, responsePayload)
 	}
 }
 
-func (c *chatController) leave(ctx context.Context, hub *wts.Hub, session *wts.Session) error {
+func (c *chatController) leave(ctx context.Context, hub realtime.Hub, session realtime.Session, _ realtime.DisconnectReason) error {
+
+	rooms := session.Groups()
+	if len(rooms) == 0 {
+		return nil
+	}
 
 	// who leaved
-	data, err := codectool.EncodeLeavedMember(session.GetId(), session.User.Id)
+	data, err := codectool.EncodeLeavedMember(session.ID(), session.Identity())
 	if err != nil {
 		return err
 	}
 
-	joinedRooms := session.GetRooms()
-	if len(joinedRooms) == 0 {
-		return nil
-	}
-	rooms := joinedRooms.ToRooms()
-	wts.BroadcastAllRoom(rooms, protocol.ResponseTypeLeave, data)
-
+	var errs error
 	for _, room := range rooms {
-		room.Leave(session)
-		data, err = codectool.Encode(room.Info())
-		if err != nil {
-			return err
+		if err := hub.PublishGroup(ctx, room, protocol.ResponseTypeLeave, data, realtime.WithExclude(session.ID())); err != nil {
+			errs = errors.CombineErrors(errs, err)
+			continue
 		}
-		wts.BroadcastAllRoom(rooms, protocol.ResponseTypeRoomInfo, data)
+		if err := hub.LeaveGroup(ctx, room, session); err != nil {
+			errs = errors.CombineErrors(errs, err)
+			continue
+		}
+		if err := c.publishRoomInfo(ctx, hub, room); err != nil {
+			errs = errors.CombineErrors(errs, err)
+		}
 	}
-
-	return nil
+	return errs
 }
 
-func (c *chatController) handleChat(ctx wts.Context) error {
+func (c *chatController) publishRoomInfo(ctx context.Context, hub realtime.Hub, room string) error {
+	info, err := c.chatService.GetRoomInfo(ctx, room)
+	if err != nil {
+		return err
+	}
+	data, err := codectool.Encode(info)
+	if err != nil {
+		return err
+	}
+	return hub.PublishGroup(ctx, room, protocol.ResponseTypeRoomInfo, data)
+}
+
+func (c *chatController) handleChat(ctx realtime.Context) error {
 
 	var request model.ChatMessageRequest
-	if err := codectool.Decode(ctx.GetPayload(), &request); err != nil {
+	if err := codectool.Decode(ctx.Payload(), &request); err != nil {
 		return err
 	}
 
-	session := ctx.GetSession()
-	room := session.FindRoom(request.Room)
-
-	if room == nil {
+	session := ctx.Session()
+	if !session.InGroup(request.Room) {
 		return errors.New("room not found")
 	}
 
 	dbCtx := db.WithGorm(ctx, c.mysql.Session())
 
-	result, err := c.chatService.WriteMessage(dbCtx, request.Room, session.User.Id, request.Text)
+	user := sessiontool.GetUser(session)
+	result, err := c.chatService.WriteMessage(dbCtx, request.Room, user.Id, request.Text)
 	if err != nil {
 		return err
 	}
 
-	b, err := codectool.EncodeChatMessage(&session.User, result.MessageId.Hex(), request.Text, result.CreatedAt)
+	b, err := codectool.EncodeChatMessage(&user, result.MessageId.Hex(), request.Text, result.CreatedAt)
 	if err != nil {
 		return err
 	}
-	// c.logger.Debug("broadcast chat", zap.String("messageId", messageId.Hex()), zap.Time("createdAt", createdAt))
 
-	room.Room().Broadcast(protocol.ResponseTypeChat, b)
-	return nil
+	// delivered to members on every node
+	return ctx.Hub().PublishGroup(ctx, request.Room, protocol.ResponseTypeChat, b)
 }
 
-func (c *chatController) handlePing(ctx wts.Context) error {
-	return ctx.GetSession().SendMessage(protocol.ResponseTypePong, nil)
+func (c *chatController) handlePing(ctx realtime.Context) error {
+	return ctx.Reply(protocol.ResponseTypePong, nil)
 }

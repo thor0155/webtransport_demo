@@ -28,10 +28,19 @@ type RedisConfig struct {
 	ConnMaxIdleTime string    `mapstructure:"connMaxIdleTime"`
 }
 
+// ApplyDefaults fills zero fields. Other fields keep their zero value, which
+// go-redis treats as its own default.
+func (c *RedisConfig) ApplyDefaults() {
+	if c.Mode == "" {
+		c.Mode = RedisModeSingle
+	}
+}
+
 func NewRedisConfig(configHelper config.ConfigHelper) (*RedisConfig, error) {
 	var cfg RedisConfig
 	if err := configHelper.UnmarshalKey("components.db.redis", &cfg); err != nil {
 		return nil, err
 	}
+	cfg.ApplyDefaults()
 	return &cfg, nil
 }

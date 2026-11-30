@@ -4,37 +4,37 @@ import (
 	"api/internal/dao/chatd"
 	"api/internal/dao/userd"
 	"api/internal/frameworks/db"
+	"api/internal/frameworks/realtime"
 	"api/internal/model"
 	"api/internal/model/entity"
-	"api/internal/server/wts"
+	"api/internal/utils/sessiontool"
 
 	"github.com/cockroachdb/errors"
 	"gorm.io/gorm"
 )
 
 type AuthService interface {
-	Login(ctx *db.Context, session *wts.Session, hello model.HelloRequest) (*entity.User, error)
+	Login(ctx *db.Context, session realtime.Session, hello model.HelloRequest) (*entity.User, error)
 }
 
 type authService struct {
-	webtransportHub *wts.Hub
-	userDao         userd.UserDao
-	chatRoomDao     chatd.ChatRoomDao
+	hub         realtime.Hub
+	userDao     userd.UserDao
+	chatRoomDao chatd.ChatRoomDao
 }
 
 // Login implements [AuthService].
-func (a *authService) Login(ctx *db.Context, session *wts.Session, hello model.HelloRequest) (*entity.User, error) {
-	if a.webtransportHub.AnySessions(func(s *wts.Session) bool {
-		return s.User.Id == hello.Id
-	}) {
+func (a *authService) Login(ctx *db.Context, session realtime.Session, hello model.HelloRequest) (*entity.User, error) {
+	// cluster-wide check: the user may be connected to another node
+	online, err := a.hub.IsOnline(ctx, hello.Id)
+	if err != nil {
+		return nil, err
+	}
+	if online {
 		return nil, errors.Newf("User %q has logged in.", hello.Id)
 	}
 
-	var (
-		err  error
-		user = &entity.User{}
-	)
-
+	user := &entity.User{}
 	if err = ctx.GetGorm().Transaction(func(tx *gorm.DB) error {
 
 		user, err = a.userDao.MustGetUser(ctx.GetGorm(), hello.Id, hello.Name)
@@ -42,10 +42,7 @@ func (a *authService) Login(ctx *db.Context, session *wts.Session, hello model.H
 			return err
 		}
 
-		a.setUserModel(&session.User, user)
-
-		_, err := a.chatRoomDao.CreateRoomAndUserList(ctx.GetGorm(), hello.Room, session.User.Id)
-		if err != nil {
+		if _, err := a.chatRoomDao.CreateRoomAndUserList(ctx.GetGorm(), hello.Room, user.Id); err != nil {
 			return err
 		}
 
@@ -54,20 +51,21 @@ func (a *authService) Login(ctx *db.Context, session *wts.Session, hello model.H
 		return nil, err
 	}
 
-	a.webtransportHub.Join(hello.Room, session)
+	sessiontool.SetUser(session, model.User{Id: user.Id, Name: user.Name})
+	if err := session.BindIdentity(ctx, user.Id); err != nil {
+		return nil, err
+	}
+	if err := a.hub.JoinGroup(ctx, hello.Room, session); err != nil {
+		return nil, err
+	}
 
 	return user, nil
 }
 
-func NewAuthService(webtransportHub *wts.Hub, userDao userd.UserDao, chatRoomDao chatd.ChatRoomDao) AuthService {
+func NewAuthService(hub realtime.Hub, userDao userd.UserDao, chatRoomDao chatd.ChatRoomDao) AuthService {
 	return &authService{
-		webtransportHub: webtransportHub,
-		userDao:         userDao,
-		chatRoomDao:     chatRoomDao,
+		hub:         hub,
+		userDao:     userDao,
+		chatRoomDao: chatRoomDao,
 	}
-}
-
-func (a *authService) setUserModel(targetModel *model.User, user *entity.User) {
-	targetModel.Id = user.Id
-	targetModel.Name = user.Name
 }

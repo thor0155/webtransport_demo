@@ -1,8 +1,8 @@
 package protocol
 
-import "api/internal/server/wts"
+import "api/internal/frameworks/realtime"
 
-type RequestMessageType = wts.MessageType
+type RequestMessageType = realtime.MessageType
 
 const (
 	RequestTypeNone RequestMessageType = iota
@@ -12,7 +12,7 @@ const (
 	RequestTypeChatHistory
 )
 
-type ResponseMessageType = wts.MessageType
+type ResponseMessageType = realtime.MessageType
 
 const (
 	ResponseTypeNone ResponseMessageType = iota

@@ -8,6 +8,7 @@ import (
 	"api/internal/frameworks/config"
 	"api/internal/frameworks/db"
 	"api/internal/frameworks/logger"
+	"api/internal/frameworks/mq"
 	"api/internal/frameworks/obj"
 	"api/internal/handler"
 	"api/internal/server"
@@ -31,6 +32,7 @@ func GenLifecycle(logger *zap.Logger, configHelper config.ConfigHelper) (*obj.Li
 		dao.ProvideSet,
 		service.ProvideSet,
 		db.ProvideSet,
+		mq.ProvideSet,
 		obj.LifecycleWithObjectsWireSet,
 		obj.ProvideEmptyLifecycleOptions,
 		provideObjects,
@@ -38,10 +40,11 @@ func GenLifecycle(logger *zap.Logger, configHelper config.ConfigHelper) (*obj.Li
 	return nil, nil
 }
 
-func provideObjects(servers server.Objects, db db.Objects, dao dao.Objects) obj.Objects {
+func provideObjects(servers server.Objects, db db.Objects, mq mq.Objects, dao dao.Objects) obj.Objects {
 	var results obj.Objects
 	results = append(results, servers...)
 	results = append(results, db...)
+	results = append(results, mq...)
 	results = append(results, dao...)
 	return results
 }

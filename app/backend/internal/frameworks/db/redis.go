@@ -78,8 +78,13 @@ func (r *redisDB) Init() error {
 	return nil
 }
 
+// Close closes the client's connections. Never call client.Shutdown here: it
+// sends the SHUTDOWN command and stops the Redis server itself.
 func (r *redisDB) Close(ctx context.Context) error {
-	return r.client.Shutdown(ctx).Err()
+	if r.client == nil {
+		return nil
+	}
+	return errors.WithStack(r.client.Close())
 }
 
 func (r *redisDB) initSentinel() (*redis.Client, error) {

@@ -2,7 +2,7 @@ package handler
 
 import (
 	"api/internal/frameworks/obj"
-	"api/internal/server/wts"
+	"api/internal/frameworks/realtime"
 	"net/http"
 
 	"github.com/cockroachdb/errors"
@@ -46,16 +46,21 @@ func (*adminController) Livez(c *gin.Context) {
 
 func (a *adminController) getCertHash(ctx *gin.Context) {
 	servers := a.manager.FindServers(func(s obj.Server) bool {
-		return s.Name() == "webtransport"
+		return s.Name() == realtime.ServerName
 	})
 	if len(servers) == 0 {
-		ctx.AbortWithError(http.StatusInternalServerError, errors.New("lost webtransport server"))
+		ctx.AbortWithError(http.StatusInternalServerError, errors.New("lost realtime server"))
 		return
 	}
-	if wts, ok := servers[0].(*wts.Server); ok {
-		ctx.String(http.StatusOK, wts.GetCertHash())
+	server, ok := servers[0].(*realtime.Server)
+	if !ok {
+		ctx.AbortWithError(http.StatusInternalServerError, errors.New("unexpected realtime server type"))
+		return
+	}
+	if hash, ok := server.CertHash(); ok {
+		ctx.String(http.StatusOK, hash)
 	} else {
-		ctx.AbortWithError(http.StatusInternalServerError, errors.New("missing TLS provider"))
+		ctx.AbortWithError(http.StatusNotFound, errors.Errorf("transport %q has no certificate hash", server.TransportName()))
 	}
 }
 

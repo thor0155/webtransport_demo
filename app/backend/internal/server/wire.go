@@ -2,20 +2,22 @@ package server
 
 import (
 	"api/internal/frameworks/obj"
+	"api/internal/frameworks/realtime"
 	"api/internal/server/https"
-	"api/internal/server/wts"
 
 	"github.com/google/wire"
 )
 
 var ProvideSet = wire.NewSet(
 	https.ProvideSet,
-	wts.ProvideSet,
+	realtime.ServerSet,
 	ProvideServerObjects,
 )
 
 type Objects obj.Objects
 
-func ProvideServerObjects(s1 *https.HttpServer, s2 *wts.Server) Objects {
-	return Objects{s1, s2}
+// ProvideServerObjects collects the server objects. realtime contributes its
+// own objects (server, hub and any dedicated connections) as a whole.
+func ProvideServerObjects(s1 *https.HttpServer, rt realtime.Objects) Objects {
+	return append(Objects{s1}, rt...)
 }

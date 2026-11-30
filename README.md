@@ -136,7 +136,7 @@ This runs the backend and frontend directly on your machine, against local MySQL
 
 6. Open the app in a WebTransport-capable browser, enter a display name and room, and start chatting. Open a second browser/tab to see the member list and messages update in real time.
 
-> Note: When using a self-signed certificate, the frontend must trust the server's certificate hash (`VITE_WEBTRANSPORT_USE_CERT_HASH=true`) — Chrome-based browsers use this to allow untrusted certs for WebTransport in development. ~~For a fully trusted local certificate instead, generate one with `mkcert` and point `WEBTRANSPORT_SERVER_CERT_FILE` / `WEBTRANSPORT_SERVER_KEY_FILE` at it.~~
+> Note: When using a self-signed certificate, the frontend must trust the server's certificate hash (`VITE_WEBTRANSPORT_USE_CERT_HASH=true`) — Chrome-based browsers use this to allow untrusted certs for WebTransport in development. ~~For a fully trusted local certificate instead, generate one with `mkcert` and point `REALTIME_WEBTRANSPORT_CERT_FILE` / `REALTIME_WEBTRANSPORT_KEY_FILE` at it.~~
 
 ### Alternative: Run with Docker Compose
 
@@ -236,10 +236,19 @@ and open `https://app.thorlinlab.cc/app/` in a browser to use the chat UI end-to
 | `HTTP_SERVER_PORT` | `8080` | Gin HTTP server port |
 | `HTTP_CORS_ENABLED` | `true` (local) | Enable CORS middleware |
 | `HTTP_CORS_ALLOW_ORIGINS` | — | Comma-separated allowed origins |
-| `WEBTRANSPORT_SERVER_PORT` | `8443` | WebTransport (QUIC/UDP) listener port |
-| `WEBTRANSPORT_SERVER_PATH` | `/webtransport` | WebTransport endpoint path |
-| `WEBTRANSPORT_SERVER_USE_SELF_CERT` | `false` | Generate a self-signed cert instead of loading files |
-| `WEBTRANSPORT_SERVER_CERT_FILE` / `_KEY_FILE` | `/certs/tls.crt` / `/certs/tls.key` | TLS certificate/key paths |
+| `REALTIME_TRANSPORT` | `webtransport` | Realtime transport: `webtransport` or `websocket` (one per service) |
+| `REALTIME_WEBTRANSPORT_PORT` | `8443` | WebTransport (QUIC/UDP) listener port |
+| `REALTIME_WEBTRANSPORT_PATH` | `/webtransport` | WebTransport endpoint path |
+| `REALTIME_WEBTRANSPORT_USE_SELF_CERT` | `false` | Generate a self-signed cert instead of loading files |
+| `REALTIME_WEBTRANSPORT_CERT_FILE` / `_KEY_FILE` | `/certs/tls.crt` / `/certs/tls.key` | TLS certificate/key paths |
+| `REALTIME_WEBSOCKET_PORT` / `_PATH` | `8081` / `/ws` | WebSocket listener (separate from the HTTP server) |
+| `REALTIME_BROKER_DRIVER` | `nats` | Cross-node pub/sub: `local` (single node), `redis`, `nats` |
+| `REALTIME_PRESENCE_DRIVER` | `redis` | Online/group membership store: `local` (single node), `redis` |
+| `REALTIME_BROKER_NATS_*` | `ACTIVE=false` | Dedicated NATS connection for the broker (same fields as `MQ_NATS_*`); inactive = shared connection |
+| `REALTIME_BROKER_REDIS_*` / `REALTIME_PRESENCE_REDIS_*` | `ACTIVE=false` | Dedicated Redis connection for the broker / presence (same fields as `DB_REDIS_*`); inactive = shared connection |
+| `REALTIME_SESSION_*` | see `server.yaml` | Send/datagram queue sizes, max streams, handshake/close timeouts |
+| `MQ_NATS_URLS` | `nats://nats:4222` | Comma-separated NATS server URLs |
+| `MQ_NATS_*` | see `server.yaml` | NATS auth and reconnect settings |
 | `DB_MYSQL_*` | see `server.yaml` | MySQL connection & pool settings |
 | `DB_MONGODB_*` | see `server.yaml` | MongoDB connection settings |
 | `DB_REDIS_*` | see `server.yaml` | Redis connection settings (single/cluster/sentinel) |

@@ -4,10 +4,11 @@ import (
 	"api/internal/dao/chatd"
 	"api/internal/frameworks/db"
 	"api/internal/frameworks/obj"
+	"api/internal/frameworks/realtime"
+	"api/internal/frameworks/realtime/presence"
 	"api/internal/frameworks/utils/slicetool"
 	"api/internal/model"
 	"api/internal/model/entity"
-	"api/internal/server/wts"
 	"api/internal/service/users"
 	"api/internal/utils/convtool"
 	"context"
@@ -21,7 +22,8 @@ import (
 )
 
 type ChatService interface {
-	GetMemberList(ctx *db.Context, room *wts.Room) ([]*model.Member, error)
+	GetMemberList(ctx *db.Context, room string) ([]*model.Member, error)
+	GetRoomInfo(ctx context.Context, room string) (*model.RoomInfoResponse, error)
 	WriteMessage(ctx context.Context, roomName string, userId string, message string) (ResultOfWriteMessage, error)
 	GetHistory(ctx context.Context, request *model.ChatHistoryRequest) (model.ChatHistoryResponse, error)
 }
@@ -33,28 +35,47 @@ type chatService struct {
 	workTracker               obj.WorkTracker
 	writeChatMessageCoroutine *ants.Pool
 	userNameResolver          users.NameResolver
+	directory                 realtime.Directory // presence queries only
 }
 
-func (c *chatService) GetMemberList(ctx *db.Context, room *wts.Room) ([]*model.Member, error) {
-	users, err := c.chatRoomDao.GetUserList(ctx.GetGorm(), room.Name())
+func (c *chatService) GetMemberList(ctx *db.Context, room string) ([]*model.Member, error) {
+	users, err := c.chatRoomDao.GetUserList(ctx.GetGorm(), room)
 	if err != nil {
 		return nil, err
 	}
 
-	sessions := room.GetMembers()
+	// online members across all nodes
+	online, err := c.directory.GroupMembers(ctx, room)
+	if err != nil {
+		return nil, err
+	}
+	onlineByUser := make(map[string]presence.Member, len(online))
+	for _, m := range online {
+		onlineByUser[m.Identity] = m
+	}
+
 	members := make([]*model.Member, 0, len(users))
 	for _, user := range users {
 		var member model.Member
 		c.setMemberModelByUserEntity(&member, user)
-		for _, s := range sessions {
-			if s.User.Id == user.Id {
-				c.setMemberModelBySession(&member, s)
-				break
-			}
+		if m, ok := onlineByUser[user.Id]; ok {
+			c.setMemberModelByPresence(&member, m)
 		}
 		members = append(members, &member)
 	}
 	return members, nil
+}
+
+func (c *chatService) GetRoomInfo(ctx context.Context, room string) (*model.RoomInfoResponse, error) {
+	count, err := c.directory.GroupCount(ctx, room)
+	if err != nil {
+		return nil, err
+	}
+	return &model.RoomInfoResponse{
+		Room:        room,
+		MemberCount: count,
+		MaxMembers:  MaxRoomMembers,
+	}, nil
 }
 
 func (c *chatService) WriteMessage(ctx context.Context, roomName string, userId string, message string) (ResultOfWriteMessage, error) {
@@ -124,13 +145,14 @@ func (s *chatService) GetHistory(ctx context.Context, request *model.ChatHistory
 	return model.ChatHistoryResponse{}, nil
 }
 
-func NewChatService(logger *zap.Logger, chatRoomDao chatd.ChatRoomDao, chatMessageDao chatd.ChatMessageDao, workTracker obj.WorkTracker, userNameResolver users.NameResolver) (ChatService, error) {
+func NewChatService(logger *zap.Logger, chatRoomDao chatd.ChatRoomDao, chatMessageDao chatd.ChatMessageDao, workTracker obj.WorkTracker, userNameResolver users.NameResolver, directory realtime.Directory) (ChatService, error) {
 	name := "chat_service"
 	svc := &chatService{
 		workTracker:      workTracker,
 		chatRoomDao:      chatRoomDao,
 		chatMessageDao:   chatMessageDao,
 		userNameResolver: userNameResolver,
+		directory:        directory,
 		logger:           logger.Named(name),
 	}
 	var err error
@@ -141,10 +163,10 @@ func NewChatService(logger *zap.Logger, chatRoomDao chatd.ChatRoomDao, chatMessa
 	return svc, err
 }
 
-func (c *chatService) setMemberModelBySession(member *model.Member, session *wts.Session) {
-	member.Session = session.GetId()
+func (c *chatService) setMemberModelByPresence(member *model.Member, m presence.Member) {
+	member.Session = m.SessionID
 	member.Online = true
-	member.JoinedAt = session.GetConnectedAt().Unix()
+	member.JoinedAt = m.ConnectedAt.Unix()
 }
 
 func (c *chatService) setMemberModelByUserEntity(member *model.Member, user *entity.User) {

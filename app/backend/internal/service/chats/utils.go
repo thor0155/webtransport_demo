@@ -9,6 +9,7 @@ import (
 const (
 	DefaultHistoryCount int = 50
 	MaxHistoryCount     int = 100
+	MaxRoomMembers      int = 128
 )
 
 type ResultOfWriteMessage struct {
