@@ -8,6 +8,7 @@ resources:
   - mysql
   - mongodb
   - redis
+  - nats
 
 secretGenerator:
   - name: mongodb-secret

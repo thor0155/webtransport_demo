@@ -41,11 +41,14 @@ secretGenerator:
 configMapGenerator:
   - name: backend-config
     literals:
-      - WEBTRANSPORT_USE_SELF_CERT=false
+      - REALTIME_WEBTRANSPORT_USE_SELF_CERT=false
       - DB_REDIS_MODE=sentinel
       - DB_MONGODB_REPLICA_SET=mongodb
       - DB_MONGODB_HOSTS=mongodb-svc:27017
       - DB_REDIS_ENDPOINTS=redis-sentinel-sentinel:26379
+      - MQ_NATS_URLS=nats://nats:4222
+      - REALTIME_BROKER_DRIVER=nats
+      - REALTIME_PRESENCE_DRIVER=redis
 
   - name: frontend-config
     literals:
