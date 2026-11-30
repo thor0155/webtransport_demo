@@ -16,16 +16,26 @@ components:
         enabled: true
         debug: ${DB_MONGODB_LOG_DEBUG:true}
 
+  mq:
+    nats:
+      active: ${MQ_NATS_ACTIVE:}
+      urls: ${MQ_NATS_URLS:nats://127.0.0.1:4222}
+
 servers:
   http-server:
     cors:
       enabled: ${HTTP_CORS_ENABLED:true}
 
-  webtransport-server:
-    port: 8443
-    # cert-file: ${WEBTRANSPORT_CERT_FILE:../../localhost+2.pem}
-    # key-file: ${WEBTRANSPORT_KEY_FILE:../../localhost+2-key.pem}
-    use-self-cert: true
+  realtime:
+    webtransport:
+      port: 8443
+      # cert-file: ${REALTIME_WEBTRANSPORT_CERT_FILE:../../localhost+2.pem}
+      # key-file: ${REALTIME_WEBTRANSPORT_KEY_FILE:../../localhost+2-key.pem}
+      use-self-cert: true
+    broker:
+      driver: ${REALTIME_BROKER_DRIVER:local}
+    presence:
+      driver: ${REALTIME_PRESENCE_DRIVER:local}
   
 log:
   level: debug

@@ -1,5 +1,14 @@
 services:
 
+  # nats:
+  #   image: nats:2.12-alpine
+  #   command: ["-m", "8222"] # 8222: monitoring endpoint
+  #   ports:
+  #     - "4222:4222"
+  #     - "8222:8222"
+  #   networks:
+  #     - mylab
+
   backend_migrate:
     image: demo-backend-migrate:${BACKEND_MIGRATE_TAG:-latest}
     build:
@@ -33,12 +42,15 @@ services:
       - "8080:8080"
       - "8443:8443/udp"
     environment:
-      - WEBTRANSPORT_SERVER_USE_SELF_CERT=true
+      - REALTIME_WEBTRANSPORT_USE_SELF_CERT=true
+      - MQ_NATS_URLS=nats://nats:4222
       - GIN_MODE=test
       - LOG_LEVEL=debug
       - HTTP_CORS_ENABLED=true
       - DB_MONGODB_USERNAME=root
       - DB_MONGODB_PASSWORD=root
+    depends_on:
+      - nats
     networks:
       - mylab
 
