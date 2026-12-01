@@ -103,6 +103,19 @@ tasks:
       dest: '{{.repository}}/{{.package}}:{{.dest_tag}}'
     cmds:
       - docker tag {{.source}} {{.dest}}
+      
+  tag:all:
+    desc: Tag all docker images
+    cmds:
+      - task: tag
+        vars:
+          package: 'demo-backend-server'
+      - task: tag
+        vars:
+          package: 'demo-backend-migrate'
+      - task: tag
+        vars:
+          package: 'demo-frontend'
   
   _push:
     internal: true
