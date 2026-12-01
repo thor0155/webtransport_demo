@@ -64,6 +64,8 @@ export function ChatProvider({ children }: ChatProviderProps) {
     const welcomedRef = useRef(false);
     const currentRoomRef = useRef("");
     const chatCursorRef = useRef<ChatCursor | null>(null);
+    // whether the history request in flight is for the latest page (no cursor)
+    const historyLatestRef = useRef(false);
 
     const listener = useMemo<ChatListener>(
         () => ({
@@ -103,8 +105,13 @@ export function ChatProvider({ children }: ChatProviderProps) {
             },
             onChatHistory(payload: ChatHistoryResponse) {
                 loadingChatHistoryLockRef.current = false;
-                chatCursorRef.current = payload.nextCursor;
-                setState((prev) => applyChatHistoryLoaded(prev, payload));
+                const latest = historyLatestRef.current;
+                setState((prev) => {
+                    const next = applyChatHistoryLoaded(prev, payload, latest);
+                    // a reconnect may keep the older cursor (see applyChatHistoryLoaded)
+                    chatCursorRef.current = next.chatHistory.cursor;
+                    return next;
+                });
             },
             onRoomInfo(payload) {
                 setState((prev) => applyRoomInfo(prev, payload));
@@ -173,6 +180,7 @@ export function ChatProvider({ children }: ChatProviderProps) {
         if (loadingChatHistoryLockRef.current) return; // There are already requests in flight, please block duplicates.
 
         loadingChatHistoryLockRef.current = true;
+        historyLatestRef.current = cursor === null;
         setState((prev) => applyChatHistoryStart(prev));
         service.sendGetHistory(currentRoomRef.current, cursor, limit);
     }

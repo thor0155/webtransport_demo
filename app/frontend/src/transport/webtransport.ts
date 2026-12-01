@@ -6,6 +6,7 @@ import type { Transport } from "./transport";
 import type { TransportOptions } from "@/models/connect-options";
 import { withTimeout } from "@/utils/promise";
 import type { TransportCloseEvent } from "@/models/transport-close-event";
+import { type CloseNotice, decodeCloseNotice, isControlFrame } from "@/protocol/control";
 
 export type MessageHandler = (frame: Frame) => void;
 
@@ -17,6 +18,8 @@ export class WebTransportClient implements Transport {
     private sendQueue: Uint8Array[] = [];
     private stopped = false;
     private localClosing = false;
+    // close notice received from the server before it closes the session
+    private serverClose?: CloseNotice;
     private closeHandler?: (e: TransportCloseEvent) => void;
 
     // -------------------------
@@ -85,6 +88,11 @@ export class WebTransportClient implements Transport {
 
                 if (!frame) {
                     return;
+                }
+
+                if (isControlFrame(frame)) {
+                    this.handleControl(frame);
+                    continue;
                 }
 
                 this.messageHandler?.(frame);
@@ -158,6 +166,18 @@ export class WebTransportClient implements Transport {
         this.closeHandler = handler;
     }
 
+    // A close notice is the server's last frame: keep its code and reason for
+    // the close event, then close from this side (the server lingers until we
+    // do). Unknown control frames are ignored.
+    private handleControl(frame: Frame) {
+        const notice = decodeCloseNotice(frame);
+        if (!notice) {
+            return;
+        }
+        this.serverClose = notice;
+        void this.close();
+    }
+
     private sleep(ms: number) {
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
@@ -174,25 +194,29 @@ export class WebTransportClient implements Transport {
             return;
         }
 
+        let event: TransportCloseEvent;
         try {
-            await transport.closed;
-
-            if (this.localClosing) {
-                this.closeHandler?.({
-                    reason: "local",
-                });
-            } else {
-                this.closeHandler?.({
-                    reason: "remote",
-                });
-            }
+            const info = await transport.closed;
+            event = this.localClosing
+                ? { reason: "local" }
+                : { reason: "remote", code: info.closeCode, message: info.reason };
         } catch (error) {
-            this.closeHandler?.({
+            event = {
                 reason: "error",
                 error: error instanceof Error ? error : new Error("Transport closed"),
-            });
+            };
         } finally {
             this.transport = undefined;
         }
+
+        // A close notice is authoritative, whatever the browser reports for
+        // the session itself (we closed it locally, or "Connection lost").
+        const notice = this.serverClose;
+        this.serverClose = undefined;
+        if (notice) {
+            event = { reason: "remote", code: notice.code, message: notice.reason };
+        }
+
+        this.closeHandler?.(event);
     }
 }

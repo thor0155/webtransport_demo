@@ -68,7 +68,7 @@ function validateHeader(header: Header): void {
         throw new Error("unsupported version");
     }
 
-    if (header.flags !== FrameFlags.None) {
+    if (header.flags !== FrameFlags.None && header.flags !== FrameFlags.Control) {
         throw new Error("unsupported flags");
     }
 }
@@ -108,6 +108,8 @@ export function decodeFrame(buffer: Uint8Array): Frame {
 
     return {
         type: header.type,
+
+        flags: header.flags,
 
         payload: buffer.slice(HEADER_SIZE, end),
     };

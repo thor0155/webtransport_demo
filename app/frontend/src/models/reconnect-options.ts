@@ -11,4 +11,6 @@ export interface ReconnectOptions {
 
     onReconnect: () => Promise<void>;
     onReconnectStart: () => void;
+    // called when a reconnect is requested but every attempt has been used
+    onGiveUp?: () => void;
 }

@@ -23,6 +23,8 @@ const (
 	FlagCompressed FrameFlags = 1 << (iota - 1)
 	FlagEncrypted
 	FlagFragment
+	// FlagControl marks a framework control frame (see ControlType).
+	FlagControl
 )
 
 var (

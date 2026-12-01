@@ -34,6 +34,7 @@ import { ReconnectService } from "./reconnect-service";
 import { WelcomeService } from "./welcome-service";
 import type { TransportCloseEvent } from "@/models/transport-close-event";
 import type { LogPayload } from "@/protocol/payload/log";
+import { shouldReconnect } from "@/protocol/close_code";
 
 export class ChatService {
     private readonly transport: Transport;
@@ -70,12 +71,13 @@ export class ChatService {
         );
         this.reconnect = new ReconnectService({
             enabled: true,
-            maxAttempts: 5,
+            maxAttempts: 10,
             initialDelay: 1000,
             maxDelay: 10000,
             multiplier: 2,
             onReconnect: () => this.reconnectInternal(),
             onReconnectStart: () => this.notify((listener) => listener.onReconnect?.()),
+            onGiveUp: () => this.handleReconnectGiveUp(),
         });
         this.welcome = new WelcomeService(5000, this.handleWelcomeTimeout.bind(this));
     }
@@ -88,16 +90,26 @@ export class ChatService {
         this.listeners.delete(listener);
     }
 
+    // connect is a user-initiated login. It cancels any pending automatic
+    // reconnect, so a retry left over from an earlier session can never fire
+    // with these new options and open a second connection.
     async connect(option: ConnectOptions) {
+        this.reconnect.reset();
         try {
-            await this.transport.connect(option.transport);
-            this.welcome.start();
-            this.sendJoin(option.id, option.name, option.room);
-            this.lastConnectOptions = option;
+            await this.open(option);
         } catch (err) {
             this.notifyError(err instanceof Error ? err.message : "Connect failed");
             throw err;
         }
+    }
+
+    // open connects and sends hello. Errors are reported by the caller
+    // (connect or reconnectInternal), so each failure is shown once.
+    private async open(option: ConnectOptions) {
+        this.lastConnectOptions = option;
+        await this.transport.connect(option.transport);
+        this.welcome.start();
+        this.sendJoin(option.id, option.name, option.room);
     }
 
     sendGetHistory(room: string, cursor: ChatCursor | null, limit = 50) {
@@ -247,7 +259,7 @@ export class ChatService {
         }
 
         try {
-            await this.connect(this.lastConnectOptions);
+            await this.open(this.lastConnectOptions); // keeps the attempt count
         } catch (err) {
             // console.error("reconnect failed", err);
             this.notifyError(err instanceof Error ? err.message : "reconnect failed");
@@ -255,27 +267,58 @@ export class ChatService {
         }
     }
 
+    // Every reconnect attempt failed (e.g. the server stayed down longer than
+    // the backoff): leave "reconnecting" for "disconnected", so the user can
+    // log in again.
+    private handleReconnectGiveUp() {
+        this.notifyError("Reconnect failed, please log in again");
+        this.disconnectInternal();
+    }
+
     private handleTransportClosed(event: TransportCloseEvent) {
+        const established = this.isConnected; // welcome received for this session
         this.disconnectInternal();
 
-        switch (event.reason) {
-            case "local":
-                this.reconnect.stop();
-
-                return;
-
-            case "remote":
-                this.reconnectLater();
-
-                return;
-
-            case "error":
-                this.notifyError(event.error?.message ?? "Transport error");
-
-                this.reconnectLater();
-
-                return;
+        if (event.reason === "local") {
+            // Closed by this client: disconnect() already stopped the
+            // reconnect; a welcome or heartbeat timeout has just scheduled
+            // one, which must not be cancelled here.
+            return;
         }
+
+        if (event.reason === "remote" && event.code !== undefined) {
+            // The server said why (close notice, or a close code that reached
+            // the browser): kicked or rejected sessions must stay closed,
+            // maintenance closes are retried.
+            if (shouldReconnect(event.code)) {
+                this.reconnectLater();
+                return;
+            }
+            this.reconnect.stop();
+            this.notifyError(
+                event.message
+                    ? `Connection closed by server: ${event.message}`
+                    : "Connection closed by server",
+            );
+
+            return;
+        }
+
+        if (!established) {
+            // Ended before the welcome without a reason (e.g. a server
+            // without close notices): treat it as a refused login, since
+            // retrying it would most likely be refused again.
+            this.reconnect.stop();
+            this.notifyError("Connection closed by server before login completed");
+
+            return;
+        }
+
+        // Connection lost: retry.
+        if (event.reason === "error") {
+            this.notifyError(event.error?.message ?? "Transport error");
+        }
+        this.reconnectLater();
     }
 
     private enterConnected() {
@@ -305,6 +348,11 @@ export class ChatService {
 
     private disconnectInternal() {
         this.leaveConnected();
+        // also before the welcome arrived (e.g. a rejected login), where
+        // leaveConnected does nothing: a stale welcome timer would otherwise
+        // fire later and schedule a reconnect
+        this.welcome.stop();
+        this.heartbeat.stop();
 
         this.notify((listener) => listener.onDisconnected?.());
     }

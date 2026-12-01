@@ -8,8 +8,8 @@ import (
 	"api/internal/model"
 	"api/internal/model/entity"
 	"api/internal/utils/sessiontool"
+	"context"
 
-	"github.com/cockroachdb/errors"
 	"gorm.io/gorm"
 )
 
@@ -25,15 +25,15 @@ type authService struct {
 
 // Login implements [AuthService].
 func (a *authService) Login(ctx *db.Context, session realtime.Session, hello model.HelloRequest) (*entity.User, error) {
-	// cluster-wide check: the user may be connected to another node
-	online, err := a.hub.IsOnline(ctx, hello.Id)
-	if err != nil {
+	// The latest login wins: kick the user's other sessions on any node. This
+	// also clears a session left behind by a lost connection (the server has
+	// not noticed yet) or a crashed node (presence entry not expired yet), so
+	// a reconnect is never refused as a duplicate login.
+	if err := a.kickOtherSessions(ctx, session, hello.Id); err != nil {
 		return nil, err
 	}
-	if online {
-		return nil, errors.Newf("User %q has logged in.", hello.Id)
-	}
 
+	var err error
 	user := &entity.User{}
 	if err = ctx.GetGorm().Transaction(func(tx *gorm.DB) error {
 
@@ -61,6 +61,28 @@ func (a *authService) Login(ctx *db.Context, session realtime.Session, hello mod
 
 	return user, nil
 }
+
+// kickOtherSessions kicks every session of identity except current. A kick
+// to a session that no longer exists (stale presence entry) is a no-op; its
+// entry expires with the presence TTL.
+func (a *authService) kickOtherSessions(ctx context.Context, current realtime.Session, identity string) error {
+	others, err := a.hub.UserSessions(ctx, identity)
+	if err != nil {
+		return err
+	}
+	for _, m := range others {
+		if m.SessionID == current.ID() {
+			continue
+		}
+		if err := a.hub.Kick(ctx, m.SessionID, kickReasonLoggedInElsewhere); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// kickReasonLoggedInElsewhere is shown to the client whose session was replaced.
+const kickReasonLoggedInElsewhere = "logged in from another connection"
 
 func NewAuthService(hub realtime.Hub, userDao userd.UserDao, chatRoomDao chatd.ChatRoomDao) AuthService {
 	return &authService{

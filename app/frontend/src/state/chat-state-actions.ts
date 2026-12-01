@@ -122,7 +122,10 @@ export function applyLeave(state: ChatState, payload: LeavePayload): ChatState {
         ...state,
 
         members: state.members.map((member) =>
-            member.id === payload.userId
+            // match the session too: when a login replaced an older session
+            // of the same user, the old session's leave arrives after the
+            // new join and must not mark the user offline
+            member.id === payload.userId && member.session === payload.session
                 ? {
                       ...member,
                       online: false,
@@ -137,6 +140,9 @@ export function applyEventAndLeave(state: ChatState, payload: LeavePayload): Cha
 }
 
 export function applyChat(state: ChatState, payload: ChatMessage): ChatState {
+    if (state.messages.some((m) => m.id === payload.id)) {
+        return state; // already loaded with the history
+    }
     return {
         ...state,
         messages: [
@@ -192,17 +198,64 @@ export function applyChatHistoryStart(state: ChatState): ChatState {
     };
 }
 
-export function applyChatHistoryLoaded(state: ChatState, payload: ChatHistoryResponse): ChatState {
-    const oldMessages = [...(payload.messages ?? [])].reverse();
+// applyChatHistoryLoaded applies one page of history (newest first in the
+// payload). latest marks the page fetched with no cursor, i.e. right after a
+// welcome: the first login, or a reconnect while messages are already shown.
+export function applyChatHistoryLoaded(
+    state: ChatState,
+    payload: ChatHistoryResponse,
+    latest: boolean,
+): ChatState {
+    const page = [...(payload.messages ?? [])].reverse(); // oldest first
+    const nextHistory = {
+        cursor: payload.nextCursor,
+        hasMore: payload.nextCursor !== null,
+        loading: false,
+    };
+
+    if (!latest) {
+        // an older page goes on top; skip anything already shown
+        const known = new Set(state.messages.map((m) => m.id));
+        return {
+            ...state,
+            messages: [...page.filter((m) => !known.has(m.id)), ...state.messages],
+            chatHistory: nextHistory,
+        };
+    }
+
+    const known = new Set(state.messages.map((m) => m.id));
+    const overlaps = page.some((m) => known.has(m.id));
+    if (state.messages.length > 0 && overlaps) {
+        // Reconnect: the latest page joins what is shown without a gap. Add
+        // only what was missed and keep the cursor, so older pages already
+        // loaded are not fetched again.
+        return {
+            ...state,
+            messages: mergeByTime(
+                state.messages,
+                page.filter((m) => !known.has(m.id)),
+            ),
+            chatHistory: { ...state.chatHistory, loading: false },
+        };
+    }
+
+    // First load, or a reconnect that missed more than a page (a gap would
+    // remain): start over from the latest page. Live messages received
+    // meanwhile that are newer than the page are kept.
+    const pageIds = new Set(page.map((m) => m.id));
+    const newest = page.at(-1)?.timestamp ?? -Infinity;
+    const live = state.messages.filter((m) => !pageIds.has(m.id) && m.timestamp >= newest);
     return {
         ...state,
-        messages: [...oldMessages, ...state.messages],
-        chatHistory: {
-            cursor: payload.nextCursor,
-            hasMore: payload.nextCursor !== null,
-            loading: false,
-        },
+        messages: mergeByTime(page, live),
+        chatHistory: nextHistory,
     };
+}
+
+// mergeByTime merges two message lists, each in time order, keeping time order.
+function mergeByTime(a: ChatMessage[], b: ChatMessage[]): ChatMessage[] {
+    if (b.length === 0) return a;
+    return [...a, ...b].sort((x, y) => x.timestamp - y.timestamp); // stable: ties keep order
 }
 
 export function applyChatHistoryError(state: ChatState): ChatState {

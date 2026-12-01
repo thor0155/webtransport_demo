@@ -54,7 +54,7 @@
 
 ```
 realtime/
-├── transport/            傳輸協定介面：Conn、MessageStream、frame/datagram 編解碼
+├── transport/            傳輸協定介面：Conn、MessageStream、frame/datagram/控制幀編解碼
 │   ├── webtransport/     WebTransport (quic-go/webtransport-go)：多 stream + datagram
 │   └── websocket/        WebSocket (coder/websocket)：只有 primary stream
 ├── broker/               跨節點 pub/sub 介面 + 共用的訂閱 registry
@@ -356,6 +356,16 @@ header 固定 9 bytes。`length` 受 `max-message-size` 限制（預設 1 MiB）
 | 0 | `CloseNormal` | 正常關閉、被踢出 |
 | 1 | `CloseMaintenance` | 伺服器關機、hub 無法使用 |
 | 2 | `CloseIllegal` | handshake 被拒或逾時、handler 回傳 `Terminate` |
+
+### 關閉通知（close notice）
+
+伺服器關閉 session 前，會在 stream 0 寫入最後一個 frame：一個控制幀，`flags = 0x08`（`FlagControl`）、`type = 1`（`ControlClose`），payload 是 `[code u32 BE][reason UTF-8]`，reason 最多 256 bytes。伺服器主動關閉時都會送（kick、`Close`、`Terminate`、handshake 被拒、關機）；用戶端已經離線時不送。
+
+只靠 transport 的 close code 不夠：webtransport-go 關閉 session 時，會把 STOP_SENDING 排在 close capsule 前面送出，Chrome 因此讓 `WebTransport.closed` 以 "Connection lost" 失敗，拿不到 code。遇到錯誤就重連的用戶端，會因此讓 kick 失效，或不斷重試已被拒絕的登入。關閉通知走 stream 內的資料，可以完整送達。
+
+- **用戶端**：收到關閉通知後記下 code 與 reason，再自行關閉連線。要不要重連，依通知裡的 code 判斷，不要看瀏覽器對 session 回報的結果。
+- **伺服器**：送出通知後，最多等 `close-timeout` 讓用戶端先關閉，之後才用同一個 code 關閉連線。所以不認得通知的用戶端，仍然會收到 transport 的關閉。
+- 用戶端送來的控制幀一律忽略。控制幀的 type 與應用訊息的 type 是分開的，handler 仍可使用完整的 `type` 範圍。
 
 ## 設定
 

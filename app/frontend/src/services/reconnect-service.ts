@@ -29,6 +29,8 @@ export class ReconnectService {
         }
 
         if (this.attempts >= this.options.maxAttempts) {
+            // without this the client would stay "reconnecting" forever
+            this.options.onGiveUp?.();
             return;
         }
 

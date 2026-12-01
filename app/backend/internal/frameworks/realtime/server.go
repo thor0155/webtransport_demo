@@ -159,6 +159,7 @@ func (s *Server) handshake(sess *session) bool {
 	}
 	if err := s.run(sess, primary, m, chain); err != nil {
 		s.logger.Info("handshake rejected", zap.String("session", sess.id), zap.Error(err))
+		sess.discardPrimary() // lets the close notice see the client leave
 		sess.closeWith(DisconnectRejected, CloseIllegal, "handshake rejected")
 		return false
 	}

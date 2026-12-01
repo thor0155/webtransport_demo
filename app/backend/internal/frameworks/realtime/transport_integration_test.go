@@ -154,8 +154,13 @@ func TestWebSocketEndToEnd(t *testing.T) {
 	assert.False(t, s.Supports(CapMultiStream))
 	assert.ErrorIs(t, s.SendOn(2, respNotify, nil), ErrStreamUnsupported)
 
-	// kick reaches the client as a close frame with the mapped code
+	// kick reaches the client as a close notice, then a close frame with the
+	// mapped code (the server lingers for the client to close first)
 	require.NoError(t, hub.Kick(ctx, sid, "bye"))
+	code, reason, err := transport.DecodeCloseNotice(recv())
+	require.NoError(t, err)
+	assert.Equal(t, CloseNormal, code)
+	assert.Equal(t, "bye", reason)
 	_, _, err = c.Read(ctx)
 	assert.Equal(t, ws.StatusNormalClosure, ws.CloseStatus(err))
 }
@@ -221,4 +226,43 @@ func TestWebTransportDatagram(t *testing.T) {
 	assert.Equal(t, "reliable", string(m.Payload))
 
 	assert.ErrorIs(t, s.SendDatagram(respState, make([]byte, transport.MaxDatagramPayload+1)), ErrDatagramTooLarge)
+}
+
+// TestWebTransportRejectedCloseCode: a rejected handshake reaches the client
+// as a close notice and a session close, both carrying CloseIllegal, which
+// tells it not to reconnect.
+func TestWebTransportRejectedCloseCode(t *testing.T) {
+	port := freeUDPPort(t)
+	tr, err := webtransport.New(webtransport.Config{Host: "127.0.0.1", Port: port, UseSelfCert: true}, zap.NewNop())
+	require.NoError(t, err)
+	startServer(t, tr)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	d := wt.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}}
+	var sess *wt.Session
+	require.Eventually(t, func() bool {
+		_, sess, err = d.Dial(ctx, fmt.Sprintf("https://127.0.0.1:%d/webtransport", port), nil)
+		return err == nil
+	}, 5*time.Second, 50*time.Millisecond)
+
+	primary, err := sess.OpenStreamSync(ctx)
+	require.NoError(t, err)
+	require.NoError(t, transport.WriteFrame(primary, transport.Message{Type: reqEcho, Payload: []byte("not hello")}))
+
+	// the close notice arrives in-band first (browsers may lose the code below)
+	m, err := transport.ReadFrame(primary, 0)
+	require.NoError(t, err)
+	code, reason, err := transport.DecodeCloseNotice(m)
+	require.NoError(t, err)
+	assert.Equal(t, CloseIllegal, code)
+	assert.Equal(t, "handshake rejected", reason)
+
+	// the session error is reported by the session's operations once closed
+	_, cause := sess.AcceptStream(ctx)
+	t.Logf("close cause: %T %v", cause, cause)
+	var se *wt.SessionError
+	require.ErrorAs(t, cause, &se)
+	assert.Equal(t, wt.SessionErrorCode(CloseIllegal), se.ErrorCode)
+	assert.True(t, se.Remote)
 }

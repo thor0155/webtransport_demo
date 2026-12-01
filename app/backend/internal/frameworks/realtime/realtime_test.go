@@ -801,3 +801,73 @@ func TestConfigDefaults(t *testing.T) {
 	cfg.ApplyDefaults()
 	assert.Equal(t, db.RedisModeCluster, cfg.Presence.Redis.Mode)
 }
+
+// TestCloseNotice: before closing the connection the server tells the client
+// in-band why (code + reason); a client closing on the notice ends the linger.
+func TestCloseNotice(t *testing.T) {
+	recvNotice := func(t *testing.T, c *clientSide) (CloseCode, string) {
+		t.Helper()
+		m := c.primary.recv(t)
+		code, reason, err := transport.DecodeCloseNotice(m)
+		require.NoError(t, err)
+		return code, reason
+	}
+
+	t.Run("kick", func(t *testing.T) {
+		nodes := newCluster(t, 1)
+		c, sid := login(t, nodes[0], "u1", true)
+		require.NoError(t, nodes[0].hub.Kick(context.Background(), sid, "bye"))
+
+		code, reason := recvNotice(t, c)
+		assert.Equal(t, CloseNormal, code)
+		assert.Equal(t, "bye", reason)
+
+		// the client closes on the notice: the server stops lingering at once
+		start := time.Now()
+		_ = c.primary.Close()
+		select {
+		case <-c.conn.closed:
+			assert.Less(t, time.Since(start), testConfig().Session.CloseTimeout)
+			assert.Equal(t, CloseNormal, c.conn.closeCode())
+		case <-time.After(2 * time.Second):
+			t.Fatal("session not closed")
+		}
+	})
+
+	t.Run("rejected", func(t *testing.T) {
+		nodes := newCluster(t, 1)
+		c := nodes[0].tr.dial(true)
+		c.primary.send(reqEcho, "not hello")
+
+		code, reason := recvNotice(t, c)
+		assert.Equal(t, CloseIllegal, code)
+		assert.Equal(t, "handshake rejected", reason)
+		_ = c.primary.Close()
+		select {
+		case <-c.conn.closed:
+		case <-time.After(2 * time.Second):
+			t.Fatal("session not closed")
+		}
+	})
+
+	t.Run("shutdown", func(t *testing.T) {
+		nodes := newCluster(t, 1)
+		c, _ := login(t, nodes[0], "u1", true)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = nodes[0].server.Close(ctx)
+		}()
+		code, _ := recvNotice(t, c)
+		assert.Equal(t, CloseMaintenance, code)
+	})
+
+	t.Run("client control frames are ignored", func(t *testing.T) {
+		nodes := newCluster(t, 1)
+		c, _ := login(t, nodes[0], "u1", true)
+		c.primary.out <- transport.CloseNotice(CloseNormal, "spoofed")
+		c.primary.send(reqEcho, "still here")
+		m := c.primary.recv(t)
+		assert.Equal(t, respEcho, m.Type)
+	})
+}

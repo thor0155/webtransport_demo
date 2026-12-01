@@ -50,7 +50,7 @@ It replaces the former `internal/server/wts`, whose hub and rooms lived in the m
 
 ```
 realtime/
-├── transport/            transport contract: Conn, MessageStream, frame/datagram codecs
+├── transport/            transport contract: Conn, MessageStream, frame/datagram/control codecs
 │   ├── webtransport/     WebTransport (quic-go/webtransport-go): multi-stream + datagram
 │   └── websocket/        WebSocket (coder/websocket): primary stream only
 ├── broker/               cross-node pub/sub contract + shared subscription registry
@@ -349,6 +349,16 @@ The header is 9 bytes. `length` is limited by `max-message-size` (default 1 MiB)
 | 0 | `CloseNormal` | Normal close, kick |
 | 1 | `CloseMaintenance` | Server shutting down, hub unavailable |
 | 2 | `CloseIllegal` | Handshake rejected or timed out, `Terminate` from a handler |
+
+### Close notice
+
+Before the server closes a session it writes one last frame on stream 0: a control frame with `flags = 0x08` (`FlagControl`), `type = 1` (`ControlClose`) and the payload `[code u32 BE][reason UTF-8]`. The reason is at most 256 bytes. It is sent for every close the server starts (kick, `Close`, `Terminate`, rejected handshake, shutdown), but not when the client already went away.
+
+The transport close code alone is not enough. When webtransport-go closes a session it sends STOP_SENDING ahead of the close capsule, and Chrome then rejects `WebTransport.closed` with "Connection lost" and no code. A client that reconnects on errors would then undo a kick or retry a refused login. The notice travels in-band on the stream, so it arrives intact.
+
+- **Client:** on a close notice, keep its code and reason, then close the connection yourself. Decide whether to reconnect from that code, not from what the browser reports for the session.
+- **Server:** after the notice it waits for the client to close, up to `close-timeout`, then closes with the same code. A client that ignores the notice therefore still gets the transport close.
+- Control frames from the client are ignored. Control types are separate from application message types, so the full `type` range stays available to handlers.
 
 ## Configuration
 

@@ -98,6 +98,9 @@ type session struct {
 	closeOnce sync.Once
 	done      chan struct{}
 	wg        sync.WaitGroup // stream goroutines
+
+	peerGone     chan struct{} // closed once a primary read fails (peer closed or connection lost)
+	peerGoneOnce sync.Once
 }
 
 var _ Session = (*session)(nil)
@@ -116,6 +119,7 @@ func newSession(id, transportName string, conn transport.Conn, hub *ClusterHub, 
 		groups:      make(map[string]time.Time),
 		streams:     make(map[StreamID]*stream),
 		done:        make(chan struct{}),
+		peerGone:    make(chan struct{}),
 	}
 	if mc, ok := conn.(transport.MultiStreamConn); ok {
 		s.mconn = mc
@@ -381,6 +385,9 @@ func (s *session) readLoop(st *stream) {
 			}
 			return
 		}
+		if transport.IsControl(m) {
+			continue // control frames are server-to-client only
+		}
 		if err := s.dispatch.dispatchStream(s, st, m); err != nil {
 			s.logger.Info("handler terminated session", zap.String("session", s.id), zap.Error(err))
 			s.closeWith(DisconnectTerminated, CloseIllegal, "terminated")
@@ -498,6 +505,7 @@ func (s *session) CloseWithCode(code CloseCode, reason string) {
 // markRemote records that the client ended the connection, unless the server
 // already closed the session. err is the read error that ended it.
 func (s *session) markRemote(err error) {
+	s.peerGoneOnce.Do(func() { close(s.peerGone) })
 	if transport.IsClosed(err) {
 		err = nil
 	}
@@ -527,6 +535,7 @@ func (s *session) closeWith(cause DisconnectCause, code CloseCode, reason string
 		if s.reason.Cause == 0 {
 			s.reason = DisconnectReason{Cause: cause, Code: code, Message: reason}
 		}
+		notify := s.reason.Cause != DisconnectRemote // the peer is still there to be told
 		streams := slices.Collect(maps.Values(s.streams))
 		if s.dgQueue != nil {
 			close(s.dgQueue) // pending datagrams are flushed best-effort until the connection closes
@@ -543,6 +552,9 @@ func (s *session) closeWith(cause DisconnectCause, code CloseCode, reason string
 		}
 		wg.Wait()
 
+		if notify {
+			s.sendCloseNotice(code, reason)
+		}
 		if err := s.conn.Close(code, reason); err != nil && !transport.IsClosed(err) {
 			s.logger.Debug("close connection", zap.String("session", s.id), zap.Error(err))
 		}
@@ -550,6 +562,59 @@ func (s *session) closeWith(cause DisconnectCause, code CloseCode, reason string
 		close(s.done)
 		s.logger.Debug("session closed", zap.String("session", s.id), zap.String("reason", reason))
 	})
+}
+
+// sendCloseNotice writes the ControlClose frame on the primary stream, then
+// lingers until the peer closes the connection, all bounded by close-timeout.
+// The notice tells the client in-band why the session ends, even when the
+// transport's close code does not reach it; a client that understands it
+// closes the connection itself, which ends the linger at once.
+func (s *session) sendCloseNotice(code CloseCode, reason string) {
+	select {
+	case <-s.peerGone:
+		return // nobody left to tell
+	default:
+	}
+	st := s.primary()
+	deadline := time.NewTimer(s.cfg.CloseTimeout)
+	defer deadline.Stop()
+
+	written := make(chan error, 1)
+	go func() { // a write to a stalled peer may block until the connection closes
+		st.writeMu.Lock()
+		defer st.writeMu.Unlock()
+		written <- st.ms.WriteMessage(transport.CloseNotice(code, reason))
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			return
+		}
+	case <-s.peerGone:
+		return
+	case <-deadline.C:
+		return
+	}
+	select {
+	case <-s.peerGone:
+	case <-deadline.C:
+	}
+}
+
+// discardPrimary reads and drops primary messages until the connection ends,
+// so a close notice sent while no read loop runs (a rejected handshake) still
+// notices the peer closing.
+func (s *session) discardPrimary() {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		for {
+			if _, err := s.primary().ms.ReadMessage(); err != nil {
+				s.markRemote(err)
+				return
+			}
+		}
+	}()
 }
 
 // wait blocks until every stream goroutine finished (after close).
