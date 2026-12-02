@@ -337,6 +337,117 @@ The header is 9 bytes. `length` is limited by `max-message-size` (default 1 MiB)
 - **Datagram:** `[type:1][payload]`. A datagram is self-delimiting, so it carries no magic, version or length.
 - **Close code:** the WebTransport session error code equals the `CloseCode`.
 
+### Additional streams: examples
+
+Either side can open a stream. Both directions use bidirectional streams, and both send the 2-byte ID first. Streams need `CapMultiStream`, so a WebSocket session has only stream 0. Each session holds at most `max-streams` streams (default 8, stream 0 included), and an ID cannot be opened twice.
+
+The browser snippets use this frame helper (9-byte header, see [Stream frame](#stream-frame-both-transports)):
+
+```js
+function encodeFrame(type, payload = new Uint8Array()) {
+  const buf = new Uint8Array(9 + payload.length);
+  const view = new DataView(buf.buffer);
+  view.setUint16(0, 0x5754); // magic
+  buf[2] = 1;                // version
+  buf[3] = type;
+  buf[4] = 0;                // flags
+  view.setUint32(5, payload.length);
+  buf.set(payload, 9);
+  return buf;
+}
+```
+
+#### Scenario 1: the client opens a stream
+
+Use this when the client starts a separate flow, such as uploading or a heavy query, that must not hold up stream 0.
+
+Browser:
+
+```js
+const STREAM_UPLOAD = 2;
+
+const stream = await wt.createBidirectionalStream();
+const writer = stream.writable.getWriter();
+await writer.write(new Uint8Array([STREAM_UPLOAD >> 8, STREAM_UPLOAD & 0xff])); // ID prefix, once
+await writer.write(encodeFrame(REQ_UPLOAD_CHUNK, chunk));                        // then frames
+// replies come back on stream.readable, as frames without a prefix
+```
+
+Server: the accept loop reads the ID and registers the stream, and the router then handles its messages.
+
+```go
+const StreamUpload realtime.StreamID = 2
+
+func (h *UploadHandler) Register(r *realtime.Router) {
+    up := r.Stream(StreamUpload)
+    up.OnStream(protocol.ReqUploadChunk, h.chunk)
+}
+
+func (h *UploadHandler) chunk(ctx realtime.Context) error {
+    // ... store ctx.Payload()
+    return ctx.Reply(protocol.RespUploadAck, nil) // Reply answers on the arrival stream (2)
+}
+```
+
+The stream ends when the client closes it, and the server releases it.
+
+#### Scenario 2: the server opens a stream
+
+Use this when the server pushes one kind of message, such as notifications, on its own stream.
+
+Server: open the stream on the session (for example after login), then send on it directly or through the hub.
+
+```go
+const StreamNotify realtime.StreamID = 3
+
+if s.Supports(realtime.CapMultiStream) {
+    st, err := s.OpenStream(ctx, StreamNotify) // writes the ID prefix
+    if err != nil {
+        return err
+    }
+    _ = st.Send(protocol.RespNotify, data)
+}
+
+// From anywhere, on any node: sessions without stream 3 (WebSocket, or not
+// opened yet) get it on stream 0 instead.
+hub.SendToUser(ctx, userID, protocol.RespNotify, data,
+    realtime.WithStream(StreamNotify, realtime.FallbackPrimary))
+```
+
+Browser: accept incoming streams, read the 2-byte ID, then read frames from the rest of the stream.
+
+```js
+async function acceptStreams(wt) {
+  const incoming = wt.incomingBidirectionalStreams.getReader();
+  for (;;) {
+    const { value: stream, done } = await incoming.read();
+    if (done) return;
+    void handleStream(stream);
+  }
+}
+
+async function handleStream(stream) {
+  const reader = stream.readable.getReader();
+  let buf = new Uint8Array();
+  while (buf.length < 2) {                     // the prefix may arrive split
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf = concat(buf, value);
+  }
+  const id = (buf[0] << 8) | buf[1];
+  // buf.subarray(2) and everything read after it are frames of stream `id`
+  // (e.g. id 3: notifications)
+}
+```
+
+The client can also write on a server-opened stream, so it is bidirectional too.
+
+#### Which to choose
+
+- **Client-driven flows** (upload, a query) are opened by the client.
+- **Server pushes** work either way. The simpler option is often to let the client open an agreed stream after login (scenario 1 with stream 3) and push with `WithStream(3, ...)`. The client then only needs the open path, not an accept loop.
+- **Always plan for a fallback.** A WebSocket session has only stream 0, so send pushes with `FallbackPrimary`, and make the client handle those message types on stream 0 as well.
+
 ### WebSocket mapping
 
 - One binary WebSocket message is one frame, on stream 0 only.

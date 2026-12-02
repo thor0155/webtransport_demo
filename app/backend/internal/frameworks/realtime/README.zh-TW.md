@@ -344,6 +344,117 @@ header 固定 9 bytes。`length` 受 `max-message-size` 限制（預設 1 MiB）
 - **Datagram**：`[type:1][payload]`。datagram 本身就有邊界，所以不需要 magic、version 或 length。
 - **Close code**：WebTransport session error code 直接等於 `CloseCode`。
 
+### 其他 stream：範例
+
+兩邊都可以開 stream。兩個方向都用雙向 stream，也都要先送 2 bytes 的 ID。stream 需要 `CapMultiStream`，所以 WebSocket 的 session 只有 stream 0。每個 session 最多 `max-streams` 條（預設 8，包含 stream 0），同一個 ID 不能重複開。
+
+瀏覽器端的程式碼都會用到這個 frame 輔助函式（header 9 bytes，見 [Stream frame](#stream-frame兩種-transport-共用)）：
+
+```js
+function encodeFrame(type, payload = new Uint8Array()) {
+  const buf = new Uint8Array(9 + payload.length);
+  const view = new DataView(buf.buffer);
+  view.setUint16(0, 0x5754); // magic
+  buf[2] = 1;                // version
+  buf[3] = type;
+  buf[4] = 0;                // flags
+  view.setUint32(5, payload.length);
+  buf.set(payload, 9);
+  return buf;
+}
+```
+
+#### 情境一：用戶端開 stream
+
+適合由用戶端發起、而且不該卡住 stream 0 的流程，例如上傳檔案或大量查詢。
+
+瀏覽器：
+
+```js
+const STREAM_UPLOAD = 2;
+
+const stream = await wt.createBidirectionalStream();
+const writer = stream.writable.getWriter();
+await writer.write(new Uint8Array([STREAM_UPLOAD >> 8, STREAM_UPLOAD & 0xff])); // ID 前綴，只送一次
+await writer.write(encodeFrame(REQ_UPLOAD_CHUNK, chunk));                        // 之後都是 frame
+// 回覆會從 stream.readable 回來，是不帶前綴的 frame
+```
+
+伺服器：accept loop 讀出 ID 並登記這條 stream，之後由 router 處理它的訊息。
+
+```go
+const StreamUpload realtime.StreamID = 2
+
+func (h *UploadHandler) Register(r *realtime.Router) {
+    up := r.Stream(StreamUpload)
+    up.OnStream(protocol.ReqUploadChunk, h.chunk)
+}
+
+func (h *UploadHandler) chunk(ctx realtime.Context) error {
+    // ... 儲存 ctx.Payload()
+    return ctx.Reply(protocol.RespUploadAck, nil) // Reply 會從訊息進來的 stream（2）回覆
+}
+```
+
+用戶端關閉這條 stream 時，它就結束了，伺服器也會釋放它。
+
+#### 情境二：伺服器開 stream
+
+適合伺服器用一條專屬 stream 推送某一類訊息，例如通知。
+
+伺服器：在 session 上開 stream（例如登入後），之後可以直接送，也可以透過 hub 送。
+
+```go
+const StreamNotify realtime.StreamID = 3
+
+if s.Supports(realtime.CapMultiStream) {
+    st, err := s.OpenStream(ctx, StreamNotify) // 會自動寫入 ID 前綴
+    if err != nil {
+        return err
+    }
+    _ = st.Send(protocol.RespNotify, data)
+}
+
+// 從任何地方、任何節點送：沒有 stream 3 的 session（WebSocket，或還沒開）
+// 改從 stream 0 收到
+hub.SendToUser(ctx, userID, protocol.RespNotify, data,
+    realtime.WithStream(StreamNotify, realtime.FallbackPrimary))
+```
+
+瀏覽器：接收對方開的 stream，先讀 2 bytes 的 ID，剩下的內容都是 frame。
+
+```js
+async function acceptStreams(wt) {
+  const incoming = wt.incomingBidirectionalStreams.getReader();
+  for (;;) {
+    const { value: stream, done } = await incoming.read();
+    if (done) return;
+    void handleStream(stream);
+  }
+}
+
+async function handleStream(stream) {
+  const reader = stream.readable.getReader();
+  let buf = new Uint8Array();
+  while (buf.length < 2) {                     // 前綴可能被拆成兩段送達
+    const { value, done } = await reader.read();
+    if (done) return;
+    buf = concat(buf, value);
+  }
+  const id = (buf[0] << 8) | buf[1];
+  // buf.subarray(2) 以及之後讀到的內容，都是 stream `id` 的 frame
+  // （例如 id 3：通知）
+}
+```
+
+用戶端也可以在伺服器開的 stream 上寫入，所以它一樣是雙向的。
+
+#### 怎麼選
+
+- **用戶端發起的流程**（上傳、查詢）：由用戶端開。
+- **伺服器推送**：兩種都可以。比較簡單的做法通常是讓用戶端登入後先開好約定的 stream（用情境一的方式開 stream 3），伺服器再用 `WithStream(3, ...)` 推送。這樣用戶端只需要「開 stream」這一套流程，不必寫 accept loop。
+- **一定要考慮 fallback**：WebSocket 的 session 只有 stream 0，所以推送時用 `FallbackPrimary`，用戶端也要能在 stream 0 處理這些訊息 type。
+
 ### WebSocket 對應方式
 
 - 一則 binary WebSocket 訊息就是一個 frame，只有 stream 0。
