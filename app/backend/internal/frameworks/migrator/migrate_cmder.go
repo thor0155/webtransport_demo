@@ -9,20 +9,18 @@ import (
 )
 
 type MigrateCmder struct {
-	logger     *zap.Logger
-	gormCmder  *GormMigrationCmder
-	mongoCmder *MongoMigrationCmder
+	logger  *zap.Logger
+	runners []MigrationRunner
 }
 
 var (
 	_ cmder.Cmder = (*MigrateCmder)(nil)
 )
 
-func NewMigrateCmder(logger *zap.Logger, gormCmder *GormMigrationCmder, mongoCmder *MongoMigrationCmder) *MigrateCmder {
+func NewMigrateCmder(logger *zap.Logger, runners ...MigrationRunner) *MigrateCmder {
 	return &MigrateCmder{
-		logger:     logger.Named("migrate_cmder"),
-		gormCmder:  gormCmder,
-		mongoCmder: mongoCmder,
+		logger:  logger.Named("migrate_cmder"),
+		runners: runners,
 	}
 }
 
@@ -42,9 +40,7 @@ func (cmder *MigrateCmder) FlagSet(f *pflag.FlagSet) {
 }
 
 func (cmder *MigrateCmder) Run(ctx cmder.CmderContext) {
-
-	cmder.logger.Debug("run gorm migration cmder")
-	cmder.gormCmder.Run(ctx)
-	cmder.logger.Debug("run mongo migration cmder")
-	cmder.mongoCmder.Run(ctx)
+	for _, runner := range cmder.runners {
+		runner.Run(ctx)
+	}
 }
