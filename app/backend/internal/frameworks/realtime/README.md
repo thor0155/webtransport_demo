@@ -236,6 +236,45 @@ Send options:
 
 **Delivery guarantee: at most once.** Send methods return once the message is published to the broker. A node that is down, or a session whose queue is full, simply misses it. There is no persistence or replay. Keep anything that must not be lost (chat history, results) in the database, and let clients re-fetch it.
 
+### Example: one connection per user
+
+The framework allows any number of sessions per identity. To allow only one, use the "latest login wins" policy: when a user logs in, kick their other sessions, wherever they are in the cluster.
+
+```go
+func (h *AuthHandler) login(ctx context.Context, hub realtime.Hub, s realtime.Session, userID string) error {
+    // 1. Kick first, while s is not bound yet.
+    others, err := hub.UserSessions(ctx, userID)
+    if err != nil {
+        return err
+    }
+    for _, m := range others {
+        if m.SessionID == s.ID() {
+            continue
+        }
+        if err := hub.Kick(ctx, m.SessionID, "logged in from another connection"); err != nil {
+            return err
+        }
+    }
+    // 2. Then bind and join.
+    if err := s.BindIdentity(ctx, userID); err != nil {
+        return err
+    }
+    return hub.JoinGroup(ctx, room, s)
+}
+```
+
+
+**Why kick the old session instead of refusing the new one.** When a connection is lost, the server does not notice at once: the old session stays registered until its read fails, and if its node crashed, its presence entry stays until the node's liveness key expires. If a second login were refused, a user who reconnects after a network drop would be locked out by their own dead session. Kicking the old one makes a reconnect always work.
+
+What to get right:
+
+- **The kicked client must not reconnect on its own.** Otherwise it logs in again, kicks the new session, which reconnects and kicks it back, and the two tabs take turns forever. `Kick` closes with `CloseNormal` and sends a [close notice](#close-notice), so the client can tell "kicked" from "connection lost". The client must treat `CloseNormal` (and `CloseIllegal`) as final and show the reason instead of retrying.
+- **Kick before `BindIdentity`.** Then the new session is not in `UserSessions` yet. Skipping `s.ID()` as well keeps it safe if the order changes.
+- **The old session's leave arrives late.** `Kick` returns as soon as the kick is published. The old session runs its `OnDisconnected` handlers on its own node, usually after the new session has joined. A "left the room" broadcast for the old session then reaches clients that already show the new one. Clients must identify members by session ID, not by user ID, or the leave removes the new session from their member list. Do not skip the leave broadcast on `DisconnectKicked` either: other clients would keep the old session in their list.
+- **A kick is at most once.** If the old session's node is down, nothing receives the kick and nothing happens: the dead node's entries disappear when its liveness key expires. Until then, `UserSessions` and `GroupCount` still count the old session.
+- **Concurrent logins can both survive.** Two logins at the same moment may each read `UserSessions` before the other binds, so neither kicks the other. If you need a strict guarantee, serialize kick-and-bind per user, for example with a Redis lock keyed by the identity.
+- **The identity must be verified.** The kick runs for whatever identity the login names. If clients choose their own ID without authentication, anyone can kick anyone.
+
 ## Datagrams
 
 WebTransport datagrams travel on **the same connection** as the streams: same session, same TLS handshake, same port. A session can mix both freely.

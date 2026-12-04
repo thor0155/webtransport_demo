@@ -243,6 +243,44 @@ hub.LocalSession(id) / hub.LocalSessions(filter)
 
 **投遞保證是 at-most-once（最多一次）**：送出的方法在訊息發布到 broker 後就回傳。節點掛掉，或 session 的佇列已滿，這則訊息就收不到，沒有持久化也不會重送。不能遺失的資料（聊天紀錄、結算結果）請存進資料庫，讓用戶端可以重新拉取。
 
+### 範例：同一使用者只允許一個連線
+
+框架允許同一個 identity 有任意多個 session。要限制成只能有一個，可以用「最新登入獲勝」（後踢前）的做法：使用者登入時，把他在叢集裡其他的 session 都踢掉，不管它們在哪個節點。
+
+```go
+func (h *AuthHandler) login(ctx context.Context, hub realtime.Hub, s realtime.Session, userID string) error {
+    // 1. 先踢：這時 s 還沒 bind
+    others, err := hub.UserSessions(ctx, userID)
+    if err != nil {
+        return err
+    }
+    for _, m := range others {
+        if m.SessionID == s.ID() {
+            continue
+        }
+        if err := hub.Kick(ctx, m.SessionID, "logged in from another connection"); err != nil {
+            return err
+        }
+    }
+    // 2. 再 bind、加入房間
+    if err := s.BindIdentity(ctx, userID); err != nil {
+        return err
+    }
+    return hub.JoinGroup(ctx, room, s)
+}
+```
+
+**為什麼是踢掉舊的，而不是拒絕新的。** 連線斷掉時，伺服器不會馬上察覺：舊 session 會一直登記著，直到讀取失敗；如果它所在的節點當機，presence 項目也要等節點的存活 key 過期才會消失。如果拒絕第二次登入，使用者在網路斷線後重連，會被自己那個已經死掉的 session 擋在門外。踢掉舊的，重連就一定能成功。
+
+要注意的事：
+
+- **被踢的用戶端不能自動重連。** 否則它會重新登入、踢掉新的 session；新的 session 重連後再踢回來，兩個分頁就這樣無限互踢。`Kick` 會以 `CloseNormal` 關閉並送出[關閉通知](#關閉通知close-notice)，用戶端因此分得出「被踢」和「連線中斷」。用戶端必須把 `CloseNormal`（以及 `CloseIllegal`）當成最終結果，顯示原因，而不是重試。
+- **在 `BindIdentity` 之前踢。** 這樣新的 session 還不會出現在 `UserSessions` 裡。同時跳過 `s.ID()`，就算之後順序被改動也不會踢到自己。
+- **舊 session 的離開事件會晚到。** `Kick` 只要把 kick 發布出去就回傳。舊 session 在它自己的節點上執行 `OnDisconnected`，通常是在新 session 已經加入之後。這時「離開房間」的廣播會送到已經看見新 session 的用戶端。用戶端必須用 session ID 而不是 user ID 來辨識成員，否則這個離開事件會把新的 session 從成員清單移除。也不要在 `DisconnectKicked` 時省略離開廣播，否則其他用戶端的清單會一直留著舊的 session。
+- **kick 是 at-most-once。** 如果舊 session 所在的節點已經掛掉，沒有人收得到 kick，也就什麼都不會發生；那個節點的項目要等它的存活 key 過期才會消失。在那之前，`UserSessions` 和 `GroupCount` 仍會算進舊的 session。
+- **同時登入可能兩個都留下來。** 兩次登入同時發生時，雙方可能都在對方 bind 之前讀取 `UserSessions`，於是誰也沒踢到誰。如果需要嚴格保證，要以使用者為單位把「踢 + bind」序列化，例如用以 identity 為 key 的 Redis 鎖。
+- **identity 必須經過驗證。** 登入時指定哪個 identity，就會踢掉那個 identity 的 session。如果用戶端可以不經驗證自己決定 ID，任何人都能把任何人踢下線。
+
 ## Datagram
 
 WebTransport 的 datagram 和 stream 走**同一條連線**：同一個 session、同一次 TLS 握手、同一個 port。一個 session 可以同時使用兩者。
