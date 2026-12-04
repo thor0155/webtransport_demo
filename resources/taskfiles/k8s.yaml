@@ -195,6 +195,9 @@ tasks:
         echo "Timeout waiting for {{.kind}}/{{.name}} to be created."
         exit 1
   
+  # Checks whether an environment variable is set, without printing its value.
+  # Defaults to DOCKERHUB_PAT (see secret:dockerhub), e.g. before creating the
+  # pull secret: task k8s:test:env  or  task k8s:test:env env_var=OTHER_VAR
   test:env:
     desc: "Test if env_var is set"
     vars:
@@ -202,6 +205,23 @@ tasks:
     cmds:
       - sh -c 'if [ -n "${{.env_var}}" ]; then echo "{{.env_var}} is set"; else echo "{{.env_var}} is NOT set"; fi'
 
+  # DOCKERHUB_PAT is a Docker Hub personal access token (Docker Hub >
+  # Account settings > Personal access tokens, "Read-only" is enough). It is
+  # used only here, as the password of the image pull secret, so the cluster
+  # can pull the app images from docker.io/thorlin (needed if the repositories
+  # are private, and it also lifts the anonymous pull rate limit).
+  #
+  # Flow: DOCKERHUB_PAT (shell env or .env, loaded by taskfile.yaml dotenv)
+  #   -> this task creates Secret "dockerhub-secret" in namespace {{.env}}
+  #   -> ServiceAccount "app" lists it in imagePullSecrets
+  #      (deploy/bootstrap/base/service-account.yaml)
+  #   -> backend, frontend and migration pods run as "app", so kubelet uses
+  #      the secret when pulling their images.
+  #
+  # Run once per namespace: task k8s:secret:dockerhub env=local
+  # It is skipped if the secret already exists, so after rotating the token,
+  # delete the secret first: kubectl delete secret dockerhub-secret -n <env>
+  # Never commit the token (.env is git-ignored).
   secret:dockerhub:
     desc: "Create dockerhub secret"
     status:
