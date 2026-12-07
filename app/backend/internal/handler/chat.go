@@ -12,6 +12,8 @@ import (
 	"api/internal/utils/codectool"
 	"api/internal/utils/sessiontool"
 	"context"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/cockroachdb/errors"
 	"go.uber.org/zap"
@@ -52,6 +54,10 @@ func (c *chatController) handleGetHistory(ctx realtime.Context) error {
 	}
 	if request.Room == "" {
 		return errorx.NewCodeError(protocol.ErrorCodeGetHistoryFailure, "room is empty")
+	}
+	// Only members of a room may read its history.
+	if !ctx.Session().InGroup(request.Room) {
+		return errorx.NewCodeError(protocol.ErrorCodeGetHistoryFailure, "room not found")
 	}
 
 	dbCtx := db.NewContext(ctx).WithRedis(c.redis.Client()).WithGorm(c.mysql.Session())
@@ -127,6 +133,12 @@ func (c *chatController) handleChat(ctx realtime.Context) error {
 	session := ctx.Session()
 	if !session.InGroup(request.Room) {
 		return errors.New("room not found")
+	}
+	if strings.TrimSpace(request.Text) == "" {
+		return errors.New("message is empty")
+	}
+	if utf8.RuneCountInString(request.Text) > chats.MaxMessageLength {
+		return errors.Newf("message is longer than %d characters", chats.MaxMessageLength)
 	}
 
 	dbCtx := db.WithGorm(ctx, c.mysql.Session())

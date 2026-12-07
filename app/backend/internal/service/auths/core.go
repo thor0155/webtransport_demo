@@ -37,12 +37,14 @@ func (a *authService) Login(ctx *db.Context, session realtime.Session, hello mod
 	user := &entity.User{}
 	if err = ctx.GetGorm().Transaction(func(tx *gorm.DB) error {
 
-		user, err = a.userDao.MustGetUser(ctx.GetGorm(), hello.Id, hello.Name)
+		// Use tx, not ctx.GetGorm(): only statements on tx are part of the
+		// transaction and roll back together.
+		user, err = a.userDao.MustGetUser(tx, hello.Id, hello.Name)
 		if err != nil {
 			return err
 		}
 
-		if _, err := a.chatRoomDao.CreateRoomAndUserList(ctx.GetGorm(), hello.Room, user.Id); err != nil {
+		if _, err := a.chatRoomDao.CreateRoomAndUserList(tx, hello.Room, user.Id); err != nil {
 			return err
 		}
 

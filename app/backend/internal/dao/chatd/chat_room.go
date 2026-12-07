@@ -1,7 +1,6 @@
 package chatd
 
 import (
-	"api/internal/frameworks/utils/gormtool"
 	"api/internal/model/entity"
 	"fmt"
 	"sync"
@@ -47,7 +46,9 @@ func (c *chatRoomDao) CreateRoomAndUserList(gormDb *gorm.DB, roomName string, us
 
 func (c *chatRoomDao) GetUserList(gorm *gorm.DB, room string) ([]*entity.User, error) {
 	var results []*entity.User
-	if err := gorm.Clauses(gormtool.LockForUpdate).Table(entity.TableNameChatRoom+" cr").
+	// A plain read: the member list is only displayed, and FOR UPDATE outside
+	// a transaction would just add lock contention with concurrent logins.
+	if err := gorm.Table(entity.TableNameChatRoom+" cr").
 		Select("u.id, u.name, u.created_at").
 		Joins(fmt.Sprintf("JOIN %s cru ON cru.chat_room_id = cr.id", entity.TableNameChatRoomUsers)).
 		Joins(fmt.Sprintf("JOIN %s u ON u.id = cru.user_id", entity.TableNameUser)).

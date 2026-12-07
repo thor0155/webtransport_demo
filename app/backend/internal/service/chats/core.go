@@ -85,8 +85,16 @@ func (c *chatService) WriteMessage(ctx context.Context, roomName string, userId 
 	messageId := bson.NewObjectID()
 	createdAt := time.Now()
 
+	// The write runs after the handler returns, so it must not use the
+	// session's context: that is cancelled when the client disconnects (or is
+	// kicked), and a message already broadcast to the room would then be
+	// missing from the history.
+	writeCtx := context.WithoutCancel(ctx)
+
 	if err := c.writeChatMessageCoroutine.Submit(func() {
 		defer state.Close()
+		ctx, cancel := context.WithTimeout(writeCtx, writeMessageTimeout)
+		defer cancel()
 		room, err := c.chatRoomDao.GetRoom(roomName)
 		if err != nil {
 			c.logger.Error("write chat message error", zap.Error(err))
