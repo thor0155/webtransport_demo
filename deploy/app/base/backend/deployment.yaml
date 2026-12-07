@@ -70,12 +70,12 @@ spec:
           #   periodSeconds: 5
           #   failureThreshold: 20
           lifecycle:
+            # Give endpoints time to drop this pod before SIGTERM. The image
+            # is distroless (no shell), so use the built-in sleep action
+            # instead of `exec: sh -c "sleep 5"`, which fails there.
             preStop:
-              exec:
-                command:
-                - sh
-                - -c
-                - sleep 5
+              sleep:
+                seconds: 5
           resources:
             requests:
               cpu: 200m

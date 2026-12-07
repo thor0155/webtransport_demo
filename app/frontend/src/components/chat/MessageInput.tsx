@@ -6,6 +6,10 @@ import "./MessageInput.css";
 import { ConnectionState } from "@/models/connect-state";
 import { Button } from "../common/Button";
 
+// Matches the server limit (chats.MaxMessageLength). The browser counts UTF-16
+// code units, so this is never looser than the server's rune count.
+const MAX_MESSAGE_LENGTH = 2000;
+
 export function MessageInput() {
     const { state, sendChat } = useChat();
     const [message, setMessage] = useState("");
@@ -35,6 +39,8 @@ export function MessageInput() {
         <div className="message-input">
             <textarea
                 value={message}
+
+                maxLength={MAX_MESSAGE_LENGTH}
 
                 disabled={!connected}
 
