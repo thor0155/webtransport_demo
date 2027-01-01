@@ -1,0 +1,16 @@
+# The local overlay with a certificate from Let's Encrypt production, which
+# browsers trust: WebTransport (HTTP/3 over QUIC) needs it, Chrome does not
+# accept a certificate it does not trust over QUIC. Production allows 5
+# certificates for the same names a week. k8s:apply uses this overlay unless
+# ISSUER=staging (the local overlay).
+resources:
+  - ../local
+
+patches:
+  - target:
+      kind: Certificate
+      name: my-cert-keygen
+    patch: |-
+      - op: replace
+        path: /spec/issuerRef/name
+        value: webtransport-demo-letsencrypt-production

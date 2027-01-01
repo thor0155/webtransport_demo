@@ -1,3 +1,7 @@
+# The services at <service>.K8S_DOMAIN: wt (WebTransport), api, app. K8S_DOMAIN
+# is a placeholder the k8s tasks replace (webtransport-demo.thorlinlab.cc
+# unless .env sets another); the hosts file points them at 127.0.0.1
+# (task k8s:hosts prints the line).
 namespace: webtransport-demo
 
 generatorOptions:
@@ -17,15 +21,21 @@ patches:
       kind: Deployment
       name: frontend
       
-  - path: patch-api-httproute-hostnames.yaml
-    target:
-      kind: HTTPRoute
-      name: api-route
-      
-  - path: patch-app-httproute-hostnames.yaml
-    target:
-      kind: HTTPRoute
-      name: app-route
+  - target: { kind: Gateway, name: eg }
+    patch: |-
+      - op: add
+        path: /spec/listeners/0/hostname
+        value: "*.K8S_DOMAIN"
+  - target: { kind: HTTPRoute, name: api-route }
+    patch: |-
+      - op: replace
+        path: /spec/hostnames
+        value: ["api.K8S_DOMAIN"]
+  - target: { kind: HTTPRoute, name: app-route }
+    patch: |-
+      - op: replace
+        path: /spec/hostnames
+        value: ["app.K8S_DOMAIN"]
 
 secretGenerator:
   - name: backend-secret
@@ -52,6 +62,6 @@ configMapGenerator:
 
   - name: frontend-config
     literals:
-      - WEBTRANSPORT_ENDPOINT=https://wt.thorlinlab.cc:8443/webtransport
-      - API_BASE_URL=https://api.thorlinlab.cc/api 
+      - WEBTRANSPORT_ENDPOINT=https://wt.K8S_DOMAIN:8443/webtransport
+      - API_BASE_URL=https://api.K8S_DOMAIN/api
 
