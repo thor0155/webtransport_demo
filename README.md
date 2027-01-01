@@ -90,19 +90,19 @@ webtransport_demo/
 ├── deploy/                       # Kubernetes manifests (Kustomize)
 │   ├── bootstrap/                # ClusterIssuer (Let's Encrypt + Cloudflare DNS-01) & Certificate
 │   ├── data/                     # MySQL / MongoDB / Redis (base + local overlay via operators)
-│   ├── migration/                # One-off migration Job (templated per env/version)
+│   ├── migration/                # The migration Job (gorm + mongodb), re-run on each apply
 │   └── app/                      # backend & frontend Deployments/Services + Gateway/HTTPRoute/UDPRoute
 └── resources/
-    ├── taskfiles/                # backend, frontend, docker, k8s, envoy, cert-manager, operators, migration
-    ├── envoy/                    # Envoy Gateway Helm values
-    ├── mongodb-operator/         # MongoDB Community Operator Helm values
-    ├── redis-operator/           # Redis Operator Helm values
-    └── tools/template/           # small Go tool used to template migration kustomizations
+    ├── taskfiles/                # backend, frontend, docker, k8s, envoy, cert-manager, operators, sigstore, cosign
+    ├── mongodb-operator/         # MongoDB operator Helm values
+    └── redis-operator/           # Redis Operator Helm values
 ```
+
+`app/docker-compose.yaml` includes `app/compose/infra.yaml` (MySQL, MongoDB, Redis, NATS), `backend.yaml` (migration + server) and `web.yaml` (frontend).
 
 ## Quick Start — Run Locally (`go run` / `npm run dev`)
 
-This runs the backend and frontend directly on your machine, against local MySQL / MongoDB / Redis instances (bring your own, or start them via Docker).
+This runs the backend and frontend directly on your machine, against the data stores of the Docker Compose stack.
 
 1. **Install dependencies**
 
@@ -110,7 +110,16 @@ This runs the backend and frontend directly on your machine, against local MySQL
    task frontend:install
    ```
 
-2. **Configure environment** — the backend reads `app/backend/configs/server.local.yaml` by default for local runs, with sane defaults for `127.0.0.1` databases. Override any value with environment variables (see the `${VAR:default}` placeholders in that file), or via the root `.env` (loaded by Task's `dotenv`).
+2. **Start the data stores** and forward them to `127.0.0.1` on the ports `configs/*.local.yaml` expect (3306, 27017, 6379, 4222):
+
+   ```bash
+   task docker:infra
+   task docker:forward     # stop with task docker:forward:stop
+   ```
+
+   MongoDB runs as the one-member replica set `rs0`, whose member is named `mongo:27017`: add `127.0.0.1 mongo` to your hosts file so the driver on your machine reaches it.
+
+   The backend reads `app/backend/configs/server.local.yaml` for local runs. The `backend:run*` tasks pass the compose passwords and database name (`demo`); override any value with environment variables (see the `${VAR:default}` placeholders), or via the root `.env` (loaded by Task's `dotenv`, see `.env.example`).
 
 3. **Run database migrations**
 
@@ -140,18 +149,27 @@ This runs the backend and frontend directly on your machine, against local MySQL
 
 ### Alternative: Run with Docker Compose
 
+Everything in containers: MySQL, MongoDB, Redis, NATS, the migration, the backend and the frontend.
+
 ```bash
-task docker:build   # build backend + frontend images
-task docker:up      # start backend, migrator, frontend containers
-task docker:logs    # follow logs
-task docker:down    # stop everything
+task docker:up      # build the images, then start everything (waits until healthy)
+task docker:ps      # show the containers
+task docker:logs    # follow logs, e.g. task docker:logs -- backend-server
+task docker:migrate # run the migration again
+task docker:down    # stop everything (keeps the data)
+task docker:reset   # stop and delete the data volumes
+task docker:clean   # remove everything at once: containers, data, port-forwards, images
 ```
 
-This exposes the backend on `8080` (HTTP) and `8443/udp` (WebTransport), and the frontend on `5173`.
+This exposes the backend on `8080` (HTTP) and `8443/udp` (WebTransport), and the frontend on `http://localhost:5173`. The data stores publish no ports; use `task docker:mysql`, `task docker:mongo`, `task docker:redis` for a shell, or `task docker:forward`. Development passwords default to the values in `.env.example`.
 
 ## Deploying to Kubernetes
 
-The `k8s` task family (`resources/taskfiles/k8s.yaml`) applies four Kustomize layers in order: **bootstrap** (TLS) → **data** (MySQL/MongoDB/Redis) → **migration** (schema/data setup) → **app** (backend/frontend/Gateway routing).
+The `k8s` task family (`resources/taskfiles/k8s.yaml`) applies four Kustomize layers in order: **bootstrap** (TLS) → **data** (MySQL/MongoDB/Redis/NATS) → **migration** (schema/data setup) → **app** (backend/frontend/Gateway routing).
+
+Everything of the project lives in the **`webtransport-demo`** namespace; its cluster-scoped objects (ClusterIssuers, GatewayClass, ClusterImagePolicy) carry the `webtransport-demo` prefix. cert-manager and Envoy Gateway are shared cluster add-ons in their own namespaces; redis-operator and the sigstore policy-controller run in theirs, the MongoDB operator in `webtransport-demo`. Chart versions are pinned in the taskfiles.
+
+> Docker Desktop publishes the Gateway's LoadBalancer on the host (`443/tcp`, `443/udp`, `8443/udp`), the ports the Docker Compose stack publishes too (`8443/udp`): stop the compose stack (`task docker:down`) before `task k8s:apply`, or the Gateway gets no address (`Programmed=False`).
 
 ### Cloudflare setup
 
@@ -179,27 +197,43 @@ If you're deploying to your own domain instead of `thorlinlab.cc`, update the ho
 ### Deploy everything
 
 ```bash
-task k8s:apply env=local
+task k8s:apply
 ```
 
-This will, in order:
-1. Install cert-manager (if missing) and apply the `ClusterIssuer` + `Certificate` (bootstrap).
-2. Install the Redis Operator / MongoDB Community Operator and apply MySQL/MongoDB/Redis manifests (data).
-3. Run the migration Job against the freshly created databases.
+This will, in order, waiting until each step is ready:
+1. Install the sigstore policy-controller and cert-manager (if missing), create the namespace and the image pull secret (from `DOCKERHUB_PAT`, if set), apply the `ClusterIssuer`s + `Certificate` and wait until it is issued (bootstrap).
+2. Install the Redis Operator / MongoDB operator and apply the MySQL/MongoDB/Redis/NATS manifests (data).
+3. Run the migration Job (a new one each time) and wait until it completes.
 4. Install Envoy Gateway (if missing) and deploy the `backend` / `frontend` Deployments, Services, `Gateway`, `HTTPRoute`s and `UDPRoute` (app).
 
-Useful variants:
+Useful variants (`env=<overlay>` picks another overlay than `local`):
 
 ```bash
-task k8s:apply:bootstrap env=local
-task k8s:apply:data      env=local
-task k8s:apply:migration env=local migration_tag=v1
-task k8s:apply:app       env=local
+task k8s:apply:bootstrap
+task k8s:apply:data
+task k8s:apply:migration MIGRATION_TAG=v1
+task k8s:apply:app
+task k8s:upgrade                   # apply, then restart the apps on the new latest images
 
-task k8s:delete env=local          # tear down everything
-task k8s:restart env=local         # rolling restart backend + frontend
-task k8s:get                       # list all resources across namespaces
+task k8s:status                    # what runs in the namespace
+task k8s:logs                      # follow the backend pods' logs
+task k8s:restart                   # rolling restart backend + frontend
+task k8s:delete                    # remove the project but its data (PVCs) and certificate
+task k8s:delete:all                # remove everything the project installed, data included
+task k8s:delete:all ADDONS=true    # ... and the shared cert-manager and Envoy Gateway too
+task k8s:delete:legacy             # once: remove a deployment of the old layout (see below)
 ```
+
+### Upgrading from the old layout
+
+Earlier versions deployed into the namespace named after the overlay (`env=local`: namespace `local`), with the cluster-scoped objects `GatewayClass envoy-gateway`, `ClusterIssuer letsencrypt-dns-staging` / `letsencrypt-dns-production` and `ClusterImagePolicy demo-image-policy`. A cluster that still runs it needs that deployment removed once before `task k8s:apply`: its Gateway holds the host ports (the new Gateway stays `Programmed=False`), and its MongoDB operator's cluster roles stop the new one from installing.
+
+```bash
+task k8s:delete:legacy                  # namespace local; LEGACY_NS=<name> for another
+task k8s:apply
+```
+
+`k8s:delete:legacy` deletes that namespace **with its data** (PVCs). To keep the old data, back it up first (e.g. `kubectl exec` with `mysqldump` / `mongodump`).
 
 ### Networking overview
 

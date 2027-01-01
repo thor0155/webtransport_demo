@@ -1,43 +1,54 @@
+# MongoDB Controllers for Kubernetes (chart mongodb-kubernetes), installed in
+# the project's namespace ({{.NS}}), which it watches: it runs the
+# MongoDBCommunity of deploy/data/overlays/*/mongodb. Removed with the
+# project (k8s:delete), its CRDs by k8s:delete:all.
 version: "3"
+
 vars:
   MONGODB_DIR: "{{.RESOURCES_DIR}}/mongodb-operator"
+  MONGODB_CHARTS: https://mongodb.github.io/helm-charts
+  MONGODB_CHART_VERSION: 1.11.0
   MONGODB_COMMUNITY_NAME: '{{.MONGODB_COMMUNITY_NAME | default "mongodb"}}'
 
 tasks:
-  repo-add:
-    desc: Helm repo
-    status:
-      - helm repo list | grep -q '^mongodb[[:space:]]'
-    cmds:
-      - helm repo add mongodb https://mongodb.github.io/helm-charts
-      - helm repo update
-
   install:
-    desc: Install MongoDB Kubernetes Operator
-    status:
-      - helm status mongodb-kubernetes-operator -n {{.env}}
-    deps:
-      - repo-add
+    desc: Install the MongoDB operator in {{.NS}}, or upgrade it to MONGODB_CHART_VERSION, unless it runs that version
     dir: "{{.MONGODB_DIR}}"
+    status:
+      - >-
+        helm list -n {{.NS}} --filter '^mongodb-kubernetes-operator$' -o yaml | grep -q 'chart: mongodb-kubernetes-{{.MONGODB_CHART_VERSION}}$'
     cmds:
-      - helm upgrade --install mongodb-kubernetes-operator mongodb/mongodb-kubernetes -n {{.env}} --create-namespace -f values.yaml
+      - >-
+        helm upgrade --install mongodb-kubernetes-operator mongodb-kubernetes --repo {{.MONGODB_CHARTS}}
+        --version {{.MONGODB_CHART_VERSION}} -n {{.NS}} --create-namespace -f values.yaml --wait
 
   uninstall:
-    desc: Uninstall MongoDB Kubernetes Operator
-    dir: "{{.MONGODB_DIR}}"
-    preconditions:
-    - sh: helm status mongodb-kubernetes-operator -n {{.env}} >/dev/null 2>&1
-      msg: MongoDB Kubernetes Operator is not installed
+    desc: Uninstall the MongoDB operator from {{.NS}} (after the MongoDBCommunity is deleted, or it keeps its finalizer)
     cmds:
-      - helm uninstall mongodb-kubernetes-operator -n {{.env}}
-      
+      - cmd: helm uninstall mongodb-kubernetes-operator -n {{.NS}} --wait
+        ignore_error: true
+      # what the operator makes itself at its start: its webhook's Service and
+      # its telemetry ConfigMap
+      - kubectl delete service -n {{.NS}} operator-webhook --ignore-not-found
+      - kubectl delete configmap -n {{.NS}} mongodb-enterprise-operator-telemetry --ignore-not-found
+
+  crds:delete:
+    desc: Delete the MongoDB operator's CRDs (helm uninstall keeps them)
+    cmds:
+      - |
+        crds=""
+        for c in $(kubectl get crd -o name); do
+          case "$c" in *.mongodb.com) crds="$crds $c" ;; esac
+        done
+        if [ -n "$crds" ]; then kubectl delete --ignore-not-found $crds; fi
+
   status:
-    desc: Check MongoDB Kubernetes Operator
+    desc: Check the MongoDB operator
     cmds:
-      - kubectl get pods -n mongodb
-      - kubectl get crd | grep mongodb
+      - kubectl get pods -n {{.NS}} -l app.kubernetes.io/name=mongodb-kubernetes-operator
+      - kubectl get crd -o name | grep mongodb
 
   info:
-    desc: Show MongoDB Community info
+    desc: Show the MongoDBCommunity resource
     cmds:
-      - kubectl get mongodbcommunity {{.MONGODB_COMMUNITY_NAME}} -n {{.env}} -o yaml
+      - kubectl get mongodbcommunity {{.MONGODB_COMMUNITY_NAME}} -n {{.NS}} -o yaml

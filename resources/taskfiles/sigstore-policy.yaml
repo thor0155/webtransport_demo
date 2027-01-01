@@ -1,35 +1,45 @@
+# Sigstore policy-controller (in cosign-system): admits only signed images in
+# the namespaces labelled policy.sigstore.dev/include=true (the project's is),
+# by the ClusterImagePolicy of deploy/bootstrap. Images no policy matches are
+# allowed (no-match-policy: allow).
 version: "3"
 
+vars:
+  SIGSTORE_CHARTS: https://sigstore.github.io/helm-charts
+  POLICY_CONTROLLER_CHART_VERSION: 0.10.8
+
 tasks:
+  install:
+    desc: Install the sigstore policy-controller, or upgrade it to POLICY_CONTROLLER_CHART_VERSION, unless it runs that version
+    status:
+      - >-
+        helm list -n cosign-system --filter '^policy-controller$' -o yaml | grep -q 'chart: policy-controller-{{.POLICY_CONTROLLER_CHART_VERSION}}$'
+    cmds:
+      - >-
+        helm upgrade --install policy-controller policy-controller --repo {{.SIGSTORE_CHARTS}}
+        --version {{.POLICY_CONTROLLER_CHART_VERSION}} -n cosign-system --create-namespace --wait
+      - task: config
+
   config:
-    desc: set sigstore policy config
+    desc: Allow the images no ClusterImagePolicy matches
     cmds:
       - kubectl patch configmap config-policy-controller -n cosign-system --type merge -p "{\"data\":{\"no-match-policy\":\"allow\"}}"
+
   uninstall:
-    desc: Uninstall sigstore policy
+    desc: Uninstall the sigstore policy-controller, its namespace and its CRDs
     cmds:
-      - helm uninstall policy-controller -n cosign-system
-  check:
-    desc: Check if sigstore policy is installed
+      - cmd: helm uninstall policy-controller -n cosign-system --wait
+        ignore_error: true
+      - kubectl delete ns cosign-system --ignore-not-found --wait=true
+      - |
+        crds=""
+        for c in $(kubectl get crd -o name); do
+          case "$c" in *.policy.sigstore.dev) crds="$crds $c" ;; esac
+        done
+        if [ -n "$crds" ]; then kubectl delete --ignore-not-found $crds; fi
+
+  status:
+    desc: Check the sigstore policy-controller
     cmds:
       - helm status policy-controller -n cosign-system
-  check:crd:
-    desc: Check if sigstore policy CRD is installed
-    cmds:
-      - kubectl get crd clusterimagepolicies.policy.sigstore.dev
-  repo-add:
-    desc: Helm sigstore repo
-    status:
-      - helm repo list | grep -q '^sigstore[[:space:]]'
-    cmds:
-      - helm repo add sigstore https://sigstore.github.io/helm-charts
-      - helm repo update
-  install:
-    desc: Install sigstore policy
-    deps:
-      - repo-add
-    status:
-      - helm status policy-controller -n cosign-system
-    cmds:
-      - helm upgrade --install policy-controller sigstore/policy-controller --create-namespace -n cosign-system
-      - task: config
+      - kubectl get clusterimagepolicy

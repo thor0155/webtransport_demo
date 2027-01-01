@@ -2,6 +2,10 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: mysql
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/component: db
+    app.kubernetes.io/part-of: webtransport-demo
 spec:
   serviceName: mysql
   replicas: 1
@@ -12,10 +16,14 @@ spec:
     metadata:
       labels:
         app: mysql
+        app.kubernetes.io/name: mysql
+        app.kubernetes.io/component: db
+        app.kubernetes.io/part-of: webtransport-demo
     spec:
       containers:
         - name: mysql
-          image: mysql:8
+          # the same version as compose (app/compose/infra.yaml)
+          image: mysql:8.4
           envFrom:
             - secretRef:
                 name: mysql-secret
@@ -23,6 +31,14 @@ spec:
                 name: mysql-config
           ports:
             - containerPort: 3306
+          # Ready once it answers, so k8s:apply:data waits for it before the
+          # migration runs
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", 'mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --silent']
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
           volumeMounts:
             - name: mysql8-data-volume
               mountPath: /var/lib/mysql

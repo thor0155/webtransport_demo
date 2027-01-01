@@ -1,7 +1,7 @@
 apiVersion: policy.sigstore.dev/v1beta1
 kind: ClusterImagePolicy
 metadata:
-  name: demo-image-policy
+  name: webtransport-demo-image-policy
 spec:
   images:
     - glob: "index.docker.io/thorlin/**"

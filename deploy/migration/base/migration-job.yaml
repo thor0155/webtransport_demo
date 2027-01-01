@@ -6,8 +6,8 @@ metadata:
   # generateName: migration
   labels:
     app.kubernetes.io/name: migration
-    app.kubernetes.io/component: tool
-    app.kubernetes.io/part-of: chat-demo
+    app.kubernetes.io/component: migration
+    app.kubernetes.io/part-of: webtransport-demo
 
 spec:
   backoffLimit: 3
@@ -17,8 +17,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: migration
-        app.kubernetes.io/component: tool
-        app.kubernetes.io/part-of: chat-demo
+        app.kubernetes.io/component: migration
+        app.kubernetes.io/part-of: webtransport-demo
 
     spec:
       restartPolicy: Never 

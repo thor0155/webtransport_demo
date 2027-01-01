@@ -4,6 +4,7 @@ traefik/values-default.yaml
 .vscode/
 bin/
 .env
-.overlays/
 cosign.key
 cosign.pub
+# Task: checksums and the charts' Helm repo config (taskfile.yaml env)
+.task/

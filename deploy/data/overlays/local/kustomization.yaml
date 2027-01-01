@@ -1,4 +1,4 @@
-namespace: local
+namespace: webtransport-demo
 
 generatorOptions:
   disableNameSuffixHash: true

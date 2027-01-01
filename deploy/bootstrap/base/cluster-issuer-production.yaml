@@ -1,13 +1,13 @@
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
 metadata:
-  name: letsencrypt-dns-production
+  name: webtransport-demo-letsencrypt-production
 spec:
   acme:
     server: https://acme-v02.api.letsencrypt.org/directory
     email: thor0155@gmail.com
     privateKeySecretRef:
-      name: letsencrypt-dns-thorlinlab
+      name: webtransport-demo-letsencrypt-production
     solvers:
       - dns01:
           cloudflare:

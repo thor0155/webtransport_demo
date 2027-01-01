@@ -1,8 +1,8 @@
-namespace: local
+namespace: webtransport-demo
 
 generatorOptions:
   disableNameSuffixHash: true
-  
+
 resources:
   - ../../base
 
@@ -10,18 +10,18 @@ patches:
   - path: patch-cluster-image-policy.yaml
     target:
       kind: ClusterImagePolicy
-      name: demo-image-policy
+      name: webtransport-demo-image-policy
 
   - path: patch-certificate.yaml
     target:
       kind: Certificate
       name: my-cert-keygen
-  
+
+  # the Cloudflare zone cert-manager answers DNS-01 in, for both issuers
   - target:
       group: cert-manager.io
       version: v1
       kind: ClusterIssuer
-      name: letsencrypt-dns-production
     patch: |-
       - op: replace
         path: /spec/acme/solvers/0/selector/dnsZones/0

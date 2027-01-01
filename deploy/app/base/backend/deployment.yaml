@@ -5,7 +5,7 @@ metadata:
   labels:
     app.kubernetes.io/name: backend
     app.kubernetes.io/component: api
-    app.kubernetes.io/part-of: chat-demo
+    app.kubernetes.io/part-of: webtransport-demo
 spec:
   replicas: 1
   selector:
@@ -16,7 +16,7 @@ spec:
       labels:
         app.kubernetes.io/name: backend
         app.kubernetes.io/component: api
-        app.kubernetes.io/part-of: chat-demo
+        app.kubernetes.io/part-of: webtransport-demo
     spec:
       serviceAccountName: app
       terminationGracePeriodSeconds: 30

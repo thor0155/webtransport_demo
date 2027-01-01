@@ -1,37 +1,41 @@
+# OT-CONTAINER-KIT/redis-operator, in its own namespace (redis-operator),
+# watching every namespace: it runs the project's RedisReplication and
+# RedisSentinel (deploy/data/overlays/*/redis).
 version: "3"
+
 vars:
   REDIS_DIR: "{{.RESOURCES_DIR}}/redis-operator"
+  REDIS_OPERATOR_CHARTS: https://ot-container-kit.github.io/helm-charts/
+  REDIS_OPERATOR_CHART_VERSION: 0.26.1
 
 tasks:
-  repo-add:
-    desc: Helm repo
-    status:
-      - helm repo list | grep -q '^ot-helm[[:space:]]'
-    cmds:
-      - helm repo add ot-helm https://ot-container-kit.github.io/helm-charts/ --force-update
-      - helm repo update
-
   install:
-    desc: Install OT-CONTAINER-KIT/redis-operator
-    status:
-      - helm status redis-operator -n redis-operator
-    deps:
-      - repo-add
+    desc: Install OT-CONTAINER-KIT/redis-operator, or upgrade it to REDIS_OPERATOR_CHART_VERSION, unless it runs that version
     dir: "{{.REDIS_DIR}}"
+    status:
+      - >-
+        helm list -n redis-operator --filter '^redis-operator$' -o yaml | grep -q 'chart: redis-operator-{{.REDIS_OPERATOR_CHART_VERSION}}$'
     cmds:
-      - helm upgrade --install redis-operator ot-helm/redis-operator -n redis-operator --create-namespace -f values.yaml
+      - >-
+        helm upgrade --install redis-operator redis-operator --repo {{.REDIS_OPERATOR_CHARTS}}
+        --version {{.REDIS_OPERATOR_CHART_VERSION}} -n redis-operator --create-namespace -f values.yaml --wait
 
   uninstall:
-    desc: Uninstall OT-CONTAINER-KIT/redis-operator
-    dir: "{{.REDIS_DIR}}"
-    preconditions:
-    - sh: helm status redis-operator -n redis-operator >/dev/null 2>&1
-      msg: Redis Operator is not installed
+    desc: Uninstall redis-operator, its namespace and its CRDs (after k8s:delete, or the Redis resources keep their finalizers)
     cmds:
-      - helm uninstall redis-operator -n redis-operator
-      
+      - cmd: helm uninstall redis-operator -n redis-operator --wait
+        ignore_error: true
+      - kubectl delete ns redis-operator --ignore-not-found --wait=true
+      # helm uninstall keeps CRDs
+      - |
+        crds=""
+        for c in $(kubectl get crd -o name); do
+          case "$c" in *.redis.redis.opstreelabs.in) crds="$crds $c" ;; esac
+        done
+        if [ -n "$crds" ]; then kubectl delete --ignore-not-found $crds; fi
+
   status:
     desc: Check OT-CONTAINER-KIT/redis-operator
     cmds:
       - kubectl get pods -n redis-operator
-      - kubectl get crd | grep redis
+      - kubectl get crd -o name | grep redis

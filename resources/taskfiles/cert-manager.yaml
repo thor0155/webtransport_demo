@@ -1,41 +1,59 @@
+# cert-manager: a shared cluster add-on (in cert-manager; other projects on
+# the cluster may use it too), never removed by k8s:delete.
 version: "3"
 
-tasks:
+vars:
+  CERT_MANAGER_VERSION: v1.21.1
 
+tasks:
   install:
-    desc: Install cert-manager
+    desc: Install cert-manager (a shared cluster add-on) unless it is there, then store the Cloudflare API token
+    cmds:
+      - task: _install
+      - task: apitoken
+
+  _install:
+    internal: true
     status:
       - helm status cert-manager -n cert-manager
     cmds:
-      - helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.21.1 -n cert-manager --create-namespace --set crds.enabled=true
-      - task: apitoken
+      - >-
+        helm install cert-manager oci://quay.io/jetstack/charts/cert-manager
+        --version {{.CERT_MANAGER_VERSION}} -n cert-manager --create-namespace
+        --set crds.enabled=true --wait
 
   uninstall:
-    desc: Uninstall cert-manager
-    dir: "{{.MONGODB_DIR}}"
-    preconditions:
-    - sh: helm status cert-manager -n cert-manager >/dev/null 2>&1
-      msg: cert-manager is not installed
+    desc: Uninstall cert-manager and its namespace (with the Cloudflare token)
+    prompt: This removes cert-manager, which other projects on this cluster may use. Continue?
     cmds:
-      - helm uninstall cert-manager -n cert-manager
-      
+      - cmd: helm uninstall cert-manager -n cert-manager --wait
+        ignore_error: true
+      - kubectl delete ns cert-manager --ignore-not-found --wait=true
+
   status:
     desc: Check cert-manager
     cmds:
       - kubectl get pods -n cert-manager
-      - kubectl get crd | grep cert-manager
-  
+      - kubectl get clusterissuer
+
+  # Each time: the Secret follows DNS_API_TOKEN, so a rotated token takes
+  # effect at the next apply. Without a token (unset, or still the
+  # .env.example placeholder your_...) an existing Secret stays as it is.
   apitoken:
-    desc: Create API token for cert-manager
-    vars:
-      DNS_PROVIDER: '{{.DNS_PROVIDER | default "cloudflare"}}'
-    preconditions:
-      - sh: test -n "{{.DNS_API_TOKEN}}"
-        msg: "DNS_API_TOKEN is required. Set DNS_API_TOKEN or create .env."
-    status:
-      - kubectl get secret {{.DNS_PROVIDER}}-api-token -n cert-manager
+    desc: "Create or update the Cloudflare API token cert-manager answers DNS-01 with (DNS_API_TOKEN, from the environment or .env; Zone:DNS:Edit)"
     cmds:
-      - >-  
-        kubectl create secret generic {{.DNS_PROVIDER}}-api-token
-        --from-literal=api-token={{.DNS_API_TOKEN}}
-        -n cert-manager
+      # The token goes on kubectl's command line from the environment, never
+      # from a template; server-side apply keeps no copy of it in an annotation.
+      - cmd: |
+          case "$DNS_API_TOKEN" in
+            ""|your_*)
+              if kubectl get secret cloudflare-api-token -n cert-manager > /dev/null 2>&1; then
+                echo "DNS_API_TOKEN is not set: cert-manager keeps the cloudflare-api-token it has"
+                exit 0
+              fi
+              echo "DNS_API_TOKEN is not set: put the Cloudflare API token (Zone:DNS:Edit) in .env or the environment"
+              exit 1 ;;
+          esac
+          kubectl create secret generic cloudflare-api-token -n cert-manager \
+            --from-literal=api-token="$DNS_API_TOKEN" --dry-run=client -o yaml \
+            | kubectl apply --server-side --force-conflicts --field-manager=task -f -

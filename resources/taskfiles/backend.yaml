@@ -1,8 +1,26 @@
+# `go run` on this machine, with configs/*.local.yaml (127.0.0.1): start the
+# data stores with task docker:infra and task docker:forward first. The
+# credentials and database names are compose's (app/compose/infra.yaml), the
+# ports docker:forward's (MYSQL_HOST_PORT, REDIS_HOST_PORT, NATS_HOST_PORT),
+# all overridden by the same names in .env. MongoDB stays on 27017: its
+# replica set member is mongo:27017, which the driver connects to.
 version: "3"
+
+env:
+  DB_MYSQL_PORT: '{{.MYSQL_HOST_PORT | default "3306"}}'
+  DB_MYSQL_PASSWORD: '{{.MYSQL_ROOT_PASSWORD | default "root_dev_pw"}}'
+  DB_MYSQL_DBNAME: '{{.MYSQL_DATABASE | default "demo"}}'
+  DB_MONGODB_HOSTS: 127.0.0.1:27017
+  DB_MONGODB_USERNAME: '{{.MONGO_ROOT_USERNAME | default "root"}}'
+  DB_MONGODB_PASSWORD: '{{.MONGO_ROOT_PASSWORD | default "root_dev_pw"}}'
+  DB_MONGODB_DBNAME: demo
+  DB_REDIS_ENDPOINTS: '127.0.0.1:{{.REDIS_HOST_PORT | default "6379"}}'
+  DB_REDIS_PASSWORD: '{{.REDIS_PASSWORD | default "redis_dev_pw"}}'
+  MQ_NATS_URLS: 'nats://127.0.0.1:{{.NATS_HOST_PORT | default "4222"}}'
 
 tasks:
   run:
-    desc: Run Go backend (migrate + server) locally
+    desc: Run Go backend (migrate + server) locally, against the data stores of task docker:infra and docker:forward
     cmds:
       - task: run:migrate
       - task: run:server

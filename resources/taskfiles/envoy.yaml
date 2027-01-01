@@ -1,51 +1,43 @@
+# Envoy Gateway: a shared cluster add-on (in envoy-gateway-system; other
+# projects on the cluster may use it too). The project has a GatewayClass of
+# its own (webtransport-demo), so its Gateway is its own Envoy, removed with
+# the project; k8s:delete never removes the controller.
 version: "3"
 
 vars:
-  ENVOY_DIR: "{{.RESOURCES_DIR}}/envoy"
+  # the same version as the other projects on this cluster install: a
+  # different one would up- or downgrade the controller they share
+  ENVOY_GATEWAY_VERSION: v1.8.6
 
 tasks:
-  # -------------------------
-  # Envoy Gateway
-  # -------------------------
-  crds:install:
-    desc: Install Envoy Gateway CRDs via Helm
-    dir: "{{.ENVOY_DIR}}"
-    status:
-      - kubectl get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1
-    cmds:
-      - helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm -f crds-values.yaml | kubectl apply --server-side -f -
-  crds:uninstall:
-    desc: Uninstall Envoy Gateway CRDs
-    dir: "{{.ENVOY_DIR}}"
-    cmds:
-      - helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm -f crds-values.yaml | kubectl delete -f -
-    
   install:
-    desc: Install Envoy Gateway via Helm
+    desc: Install Envoy Gateway (a shared cluster add-on), or upgrade it to ENVOY_GATEWAY_VERSION, unless it runs that version
     status:
-      - helm status eg -n envoy-gateway-system
-    dir: "{{.ENVOY_DIR}}"
-    deps:
-      - crds:install
+      - >-
+        helm list -n envoy-gateway-system --filter '^eg$' -o yaml | grep -q 'chart: gateway-helm-{{.ENVOY_GATEWAY_VERSION}}$'
     cmds:
-      # - helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.8.3 -n envoy-gateway-system --create-namespace --skip-crds -f values.yaml 
-      - helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm -n envoy-gateway-system --create-namespace --skip-crds -f values.yaml
-
-  upgrade:
-    desc: Upgrade Envoy Gateway via Helm
-    dir: "{{.ENVOY_DIR}}"
-    cmds:
-      - helm upgrade eg oci://docker.io/envoyproxy/gateway-helm -n envoy-gateway-system --skip-crds -f values.yaml
+      # Helm installs a chart's CRDs only the first time, never upgrades
+      # them: Envoy Gateway's and the Gateway API's come from their own chart,
+      # applied server-side as Envoy Gateway's upgrade notes say. The
+      # experimental channel: UDPRoute (WebTransport) is only there.
+      - >-
+        helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm --version {{.ENVOY_GATEWAY_VERSION}}
+        --set crds.gatewayAPI.enabled=true --set crds.gatewayAPI.channel=experimental --set crds.envoyGateway.enabled=true
+        | kubectl apply --server-side --force-conflicts -f - > /dev/null
+      - >-
+        helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm
+        --version {{.ENVOY_GATEWAY_VERSION}} -n envoy-gateway-system --create-namespace --wait
 
   uninstall:
-    desc: Uninstall Envoy Gateway
-    dir: "{{.ENVOY_DIR}}"
+    desc: Uninstall Envoy Gateway and its namespace (the Gateway API CRDs stay, other projects' Gateways are in them)
+    prompt: This removes the Envoy Gateway controller, which other projects on this cluster may use. Continue?
     cmds:
-      - task: crds:uninstall
-      - helm uninstall eg -n envoy-gateway-system
+      - cmd: helm uninstall eg -n envoy-gateway-system --wait
+        ignore_error: true
+      - kubectl delete ns envoy-gateway-system --ignore-not-found --wait=true
 
   status:
     desc: Check Envoy Gateway
     cmds:
-      - kubectl get pods -n envoy-gateway-system
-      - kubectl get svc -n envoy-gateway-system
+      - helm list -n envoy-gateway-system
+      - kubectl get pods,svc -n envoy-gateway-system

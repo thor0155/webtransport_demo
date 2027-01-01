@@ -2,37 +2,46 @@ version: "3"
 
 dotenv:
   - .env
-  
+
 vars:
   version: '{{.version | default "latest"}}'
   package: '{{.package | default "demo-backend-server"}}'
   repository: '{{.repository | default "docker.io/thorlin"}}'
-  migration_tag: '{{.migration_tag | default "latest"}}'
+  # the Kustomize overlay k8s:* deploys (deploy/*/overlays/<env>)
   env: '{{.env | default "local"}}'
+  # the project's name: its Kubernetes namespace, and the prefix of its
+  # cluster-scoped objects (a namespace name takes no underscore)
+  PROJECT: webtransport-demo
+  NS: "{{.PROJECT}}"
   root: '{{.ROOT_DIR}}'
   REAL_ROOT: '{{replace "\\" "/" .root}}'
   APP_DIR: app
   RESOURCES_DIR: resources
-  RESOURCES_TOOLS_DIR: "{{.RESOURCES_DIR}}/tools"
   BACKEND_DIR: "{{.APP_DIR}}/backend"
   FRONTEND_DIR: "{{.APP_DIR}}/frontend"
   DOCKER_COMPOSE_DIR: app
   DEPLOY_DIR: deploy
   BUILD_VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo "v0.0.0"
-  BUILD_DATE:
-    sh: date +%Y%m%d%H%M
+  # Task's own clock, not the date command: on Windows, date.exe is only on
+  # Git Bash's PATH, and editors (the VS Code Task extension) list the tasks
+  # without it. Layout 200601021504 is Go's for %Y%m%d%H%M.
+  BUILD_DATE: '{{now | date "200601021504"}}'
   BUILD_COMMIT:
     sh: git rev-parse --short HEAD 2>/dev/null || echo "unknown"
   BUILD_BRANCH:
     sh: git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown"
 
+# Helm with --repo still reads the local repo index cache; a repository added
+# for something else whose index is gone fails every install. The charts use
+# a repo config of their own (in .task/, git-ignored) instead.
+env:
+  HELM_REPOSITORY_CONFIG: "{{.ROOT_DIR}}/.task/helm/repositories.yaml"
+  HELM_REPOSITORY_CACHE: "{{.ROOT_DIR}}/.task/helm/cache"
 
 includes:
   backend:
     taskfile: ./resources/taskfiles/backend.yaml
-    # vars:
-    #   xxx: "{{.xxx | default "yyy"}}"
   frontend:
     taskfile: ./resources/taskfiles/frontend.yaml
   docker:
@@ -47,8 +56,6 @@ includes:
     taskfile: ./resources/taskfiles/mongodb-operator.yaml
   cert:
     taskfile: ./resources/taskfiles/cert-manager.yaml
-  migration:
-    taskfile: ./resources/taskfiles/migration.yaml
   sigstore:
     taskfile: ./resources/taskfiles/sigstore-policy.yaml
   cosign:
