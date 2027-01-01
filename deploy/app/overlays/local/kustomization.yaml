@@ -16,6 +16,25 @@ patches:
       kind: Deployment
       name: backend
       
+  # Values a pod reads once, at its start, so a change to them needs new pods.
+  # k8s:apply puts them in place of the placeholders, and a new value in the
+  # pod template rolls the Deployment out:
+  # - the backend's WebTransport loads the certificate (tls-cert-secret) when
+  #   it starts: TLS_CERT_SUM is its checksum, a new certificate (another
+  #   ISSUER, another domain) gets new pods
+  # - the frontend writes config.js from frontend-config (the domain) when it
+  #   starts
+  - target: { kind: Deployment, name: backend }
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: { webtransport-demo/tls-cert: TLS_CERT_SUM }
+  - target: { kind: Deployment, name: frontend }
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: { webtransport-demo/domain: K8S_DOMAIN }
+
   - path: patch-frontend-image.yaml
     target:
       kind: Deployment

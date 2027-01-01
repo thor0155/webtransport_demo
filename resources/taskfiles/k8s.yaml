@@ -38,6 +38,8 @@ vars:
   DOMAIN: '{{.K8S_DOMAIN | default (print .PROJECT ".thorlinlab.cc")}}'
   DNS_ZONE: '{{.K8S_DNS_ZONE | default "thorlinlab.cc"}}'
   FILL_DOMAIN: sed -e 's/K8S_DNS_ZONE/{{.DNS_ZONE}}/g' -e 's/K8S_DOMAIN/{{.DOMAIN}}/g'
+  # the Secret of the certificate (the Certificate's secretName)
+  TLS_SECRET: tls-cert-secret
   # the services under K8S_DOMAIN
   HOSTS: wt api app
   # the project's cluster-scoped objects
@@ -170,9 +172,15 @@ tasks:
   apply:app:
     desc: "The backend, the frontend and the Gateway at <service>.K8S_DOMAIN (waits until they are ready)"
     deps: [domain]
+    vars:
+      # the certificate the backend loads at its start: a new one (another
+      # ISSUER or domain, a renewal) rolls the backend out (see the overlay)
+      TLS_CERT:
+        sh: kubectl get secret -n {{.NS}} {{.TLS_SECRET}} -o jsonpath='{.data.tls\.crt}' 2>/dev/null || true
+      TLS_CERT_SUM: '{{if .TLS_CERT}}{{.TLS_CERT | sha256sum | trunc 16}}{{else}}none{{end}}'
     cmds:
       - task: :envoy:install
-      - kubectl kustomize {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}} | {{.FILL_DOMAIN}} | kubectl apply -f -
+      - kubectl kustomize {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}} | {{.FILL_DOMAIN}} | sed -e 's/TLS_CERT_SUM/{{.TLS_CERT_SUM}}/g' | kubectl apply -f -
       - cmd: kubectl rollout restart -n {{.NS}} deployment/backend deployment/frontend
         if: '{{if eq .RESTART "true"}}true{{else}}false{{end}}'
       - kubectl rollout status -n {{.NS}} deployment/backend --timeout=300s
