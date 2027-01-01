@@ -1,0 +1,221 @@
+# Checks the pull requests and pushes to main that change the application
+# (app/, compose included) or what CI runs it with (the task files, this
+# workflow); a change to docs or deploy/ alone runs nothing.
+#
+# Each job runs only for the code that changed (the changes job decides). A
+# change to this workflow runs everything, and so does a release (release.yml
+# calls this workflow with the version).
+#
+# - backend: go.mod tidy, wire, build, vet and the tests with -race. The
+#   realtime integration tests start Redis and NATS with testcontainers on
+#   the runner's Docker; they skip when Docker is missing, so a skipped test
+#   fails the job: in CI they must run.
+# - frontend: lint, then the build (type check included).
+# - e2e: the compose stack built from this commit (task docker:up: MySQL,
+#   MongoDB, Redis, NATS, the migration, the server, the frontend), then
+#   smoke checks through its ports. Called with a version (release.yml), it
+#   builds the images as that version and saves them once the checks passed,
+#   so the release pushes the images that were tested.
+name: CI
+
+on:
+  pull_request:
+    paths: # keep in step with push
+      - "app/**"
+      - "resources/taskfiles/**"
+      - "taskfile.yaml"
+      - ".github/workflows/ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "resources/taskfiles/**"
+      - "taskfile.yaml"
+      - ".github/workflows/ci.yml"
+  workflow_call:
+    inputs:
+      version:
+        description: Release version; the e2e job then saves the tested images as the images artifact
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# A pull request shares one group, so a new push cancels the run for its old
+# commit. Every other run (push, release) gets a group of its own: a push on
+# main is compared only with the commit before it and must not be dropped.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: "22" # the frontend Dockerfile's
+  WIRE_VERSION: v0.7.0 # go.mod's github.com/google/wire
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      backend: ${{ steps.pick.outputs.backend }}
+      frontend: ${{ steps.pick.outputs.frontend }}
+      e2e: ${{ steps.pick.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@v7
+      # A pull request is compared with its base, a push to main with the
+      # commit before it. A release (called with a version) checks it all.
+      - uses: dorny/paths-filter@v4
+        id: filter
+        if: inputs.version == ''
+        with:
+          filters: |
+            all:
+              - ".github/workflows/ci.yml"
+            backend:
+              - "app/backend/**"
+            frontend:
+              - "app/frontend/**"
+            e2e:
+              - "app/**"
+              - "resources/taskfiles/**" # e2e runs through task
+              - "taskfile.yaml"
+      - name: Pick the jobs
+        id: pick
+        env:
+          RELEASE: ${{ inputs.version != '' }}
+          ALL: ${{ steps.filter.outputs.all == 'true' }}
+          BACKEND: ${{ steps.filter.outputs.backend == 'true' }}
+          FRONTEND: ${{ steps.filter.outputs.frontend == 'true' }}
+          E2E: ${{ steps.filter.outputs.e2e == 'true' }}
+        run: |
+          if [ "$RELEASE" = true ] || [ "$ALL" = true ]; then
+            BACKEND=true FRONTEND=true E2E=true
+          fi
+          { echo "backend=$BACKEND"; echo "frontend=$FRONTEND"; echo "e2e=$E2E"; } >> "$GITHUB_OUTPUT"
+          echo "backend: $BACKEND, frontend: $FRONTEND, e2e: $E2E"
+
+  backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: app/backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: app/backend/go.mod
+          cache-dependency-path: app/backend/go.sum
+
+      - name: go.mod and go.sum are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      # wire_gen.go is not committed (.gitignore): generated as the Dockerfiles do
+      - name: Generate wire code
+        run: go run github.com/google/wire/cmd/wire@${WIRE_VERSION} ./cmd/...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Docker is there for testcontainers
+        run: docker version
+
+      - name: Tests
+        run: |
+          go test -race -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/test.log"
+          status=${PIPESTATUS[0]}
+          if grep -- '--- SKIP' "$RUNNER_TEMP/test.log"; then
+            echo "::error::tests were skipped; testcontainers needs Docker in CI"
+            exit 1
+          fi
+          exit "$status"
+
+  frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app/frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Build (type check included)
+        run: npm run build
+
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # git describe, for the images' build version
+      - uses: go-task/setup-task@v2
+        with:
+          version: 3.x
+
+      - name: Build and start the stack
+        env:
+          VERSION: ${{ inputs.version }}
+        run: task docker:up ${VERSION:+BUILD_VERSION=$VERSION}
+
+      - name: Smoke checks
+        run: |
+          check() { # url, then what the body must contain
+            body=$(curl -fsS --retry 30 --retry-delay 2 --retry-all-errors "$1") || { echo "::error::$1 did not answer"; exit 1; }
+            case "$body" in *"$2"*) echo "ok   $1" ;; *) echo "::error::$1 answered without \"$2\": $body"; exit 1 ;; esac
+          }
+          check http://localhost:8080/healthz ok
+          check http://localhost:8080/readyz ready
+          check http://localhost:5173/ '<div id="root">'
+          check http://localhost:5173/config.js 'apiBaseUrl: "http://localhost:8080"'
+          # the migration ran: its tables are there
+          tables=$(docker compose -f app/docker-compose.yaml exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "SHOW TABLES" "$MYSQL_DATABASE"' 2>/dev/null)
+          echo "$tables"
+          for t in migrations user chat_room chat_room_users; do
+            grep -qx "$t" <<< "$tables" || { echo "::error::table $t is missing: the migration did not run"; exit 1; }
+          done
+
+      - name: Save the tested images
+        if: inputs.version != ''
+        run: |
+          images=$(docker compose -f app/docker-compose.yaml --profile backend --profile web config --images | grep '^demo-')
+          echo "$images"
+          docker save $images | gzip > "$RUNNER_TEMP/images.tar.gz"
+      - uses: actions/upload-artifact@v7
+        if: inputs.version != ''
+        with:
+          name: images
+          path: ${{ runner.temp }}/images.tar.gz
+          retention-days: 1
+
+      - name: The stack's logs
+        if: failure()
+        run: docker compose -f app/docker-compose.yaml --profile "*" logs --no-color --tail=200
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f app/docker-compose.yaml --profile "*" down -v --remove-orphans

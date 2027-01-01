@@ -6,6 +6,7 @@
 #   task k8s:apply       deploy everything in order, waiting for each step
 #                        (ISSUER=staging: an untrusted certificate, see below)
 #   task k8s:upgrade     k8s:apply, then restart the apps on the new latest images
+#                        (IMAGE_TAG=v1.2.3: deploy that release's images instead)
 #   task k8s:status      what runs in the namespace
 #   task k8s:hosts       the hosts file line for the services
 #   task k8s:delete      remove the project but its data (the PVCs) and certificate
@@ -31,7 +32,11 @@ vars:
   CERT: my-cert-keygen
   # the certificate's issuer: staging or production
   ISSUER: '{{.ISSUER | default "production"}}'
-  MIGRATION_TAG: '{{.MIGRATION_TAG | default "latest"}}'
+  # the images' tag: latest, or a release (v1.2.3, what task release pushes)
+  IMAGE_TAG: '{{.IMAGE_TAG | default "latest"}}'
+  MIGRATION_TAG: '{{.MIGRATION_TAG | default .IMAGE_TAG}}'
+  # the overlays name the images :latest: the tag goes in its place
+  FILL_TAG: sed -e 's#/demo-backend-server:latest#/demo-backend-server:{{.IMAGE_TAG}}#' -e 's#/demo-frontend:latest#/demo-frontend:{{.IMAGE_TAG}}#'
   # the bootstrap and app overlays hold the placeholders K8S_DOMAIN and
   # K8S_DNS_ZONE: the domain goes in their place (plain words, as sed from
   # Git Bash mangles brackets and braces Task hands it on Windows)
@@ -55,7 +60,7 @@ tasks:
       - task: apply:app
 
   upgrade:
-    desc: "k8s:apply, then restart the backend and frontend so they pull the new latest images (a Deployment whose manifest did not change keeps its pods otherwise)"
+    desc: "k8s:apply, then restart the backend and frontend so they pull the new latest images (a Deployment whose manifest did not change keeps its pods otherwise); IMAGE_TAG=v1.2.3 deploys that release (the new tag rolls them out, no restart)"
     cmds:
       - task: apply:bootstrap
       - task: apply:data
@@ -149,7 +154,7 @@ tasks:
 
   # ------------------------------------------------------------- migration
   apply:migration:
-    desc: "Run the migration Job (gorm and mongodb) and wait until it completes; MIGRATION_TAG=<tag> for another image tag than latest"
+    desc: "Run the migration Job (gorm and mongodb) and wait until it completes; IMAGE_TAG=<tag> (or MIGRATION_TAG, for the migration alone) for another image tag than latest"
     cmds:
       # a Job's pod template is immutable: each run starts from a new Job
       - kubectl delete job -n {{.NS}} -l app.kubernetes.io/component=migration --ignore-not-found --wait=true
@@ -183,9 +188,10 @@ tasks:
       TLS_CERT_SUM: '{{if .TLS_CERT}}{{.TLS_CERT | sha256sum | trunc 16}}{{else}}none{{end}}'
     cmds:
       - task: :envoy:install
-      - kubectl kustomize {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}} | {{.FILL_DOMAIN}} | sed -e 's/TLS_CERT_SUM/{{.TLS_CERT_SUM}}/g' | kubectl apply -f -
+      - kubectl kustomize {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}} | {{.FILL_DOMAIN}} | {{.FILL_TAG}} | sed -e 's/TLS_CERT_SUM/{{.TLS_CERT_SUM}}/g' | kubectl apply -f -
       - cmd: kubectl rollout restart -n {{.NS}} deployment/backend deployment/frontend
-        if: '{{if eq .RESTART "true"}}true{{else}}false{{end}}'
+        # a release tag changes the image, which rolls the pods out already
+        if: '{{if and (eq .RESTART "true") (eq .IMAGE_TAG "latest")}}true{{else}}false{{end}}'
       - kubectl rollout status -n {{.NS}} deployment/backend --timeout=300s
       - kubectl rollout status -n {{.NS}} deployment/frontend --timeout=300s
       - >-

@@ -31,6 +31,14 @@ vars:
     sh: git rev-parse --short HEAD 2>/dev/null || echo "unknown"
   BUILD_BRANCH:
     sh: git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown"
+  # origin's GitHub repository (owner/name) for gh: the checkout has a second
+  # remote, so gh would ask which one
+  ORIGIN_URL:
+    sh: git remote get-url origin 2>/dev/null || true
+  # Task's regex, not sed: sed from Git Bash mangles what Task hands it on Windows
+  GITHUB_URL: '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(\.git)?$'
+  GH_REPO: '{{if regexMatch .GITHUB_URL .ORIGIN_URL}}{{regexReplaceAll .GITHUB_URL .ORIGIN_URL "$2"}}{{end}}'
+  DOCKERHUB_USER: thorlin
 
 # Helm with --repo still reads the local repo index cache; a repository added
 # for something else whose index is gone fails every install. The charts use
@@ -65,3 +73,86 @@ tasks:
   default:
     cmds:
       - task --list
+
+  # ------------------------------------------------------------- release
+  # GitHub Actions does the release (.github/workflows/release.yml); these
+  # tasks start it from here with gh, the GitHub CLI.
+  release:
+    desc: "Publish a release end to end, e.g. task release TAG=v1.2.3: checks gh and its access, tags the current commit of main and pushes the tag, waits for release.yml (every CI check and the compose stack's, then the images to Docker Hub, signed, and the GitHub release), then deploys that version to the local Kubernetes (k8s:upgrade IMAGE_TAG=<tag>). UPGRADE=false leaves Kubernetes as it is"
+    requires:
+      vars: [TAG]
+    vars:
+      UPGRADE: '{{.UPGRADE | default "true"}}'
+    env:
+      GH_REPO: "{{.GH_REPO}}"
+    preconditions:
+      - sh: '{{if regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$" .TAG}}true{{else}}false{{end}}'
+        msg: "TAG is not a SemVer tag: pass TAG=vMAJOR.MINOR.PATCH (or -rc.N for a pre-release)"
+      # gh, signed in, with access to the repository: checked before anything is tagged
+      - sh: command -v gh > /dev/null
+        msg: "gh (the GitHub CLI) is not installed: winget install GitHub.cli (or https://cli.github.com), then gh auth login"
+      - sh: gh auth status --hostname github.com > /dev/null 2>&1
+        msg: "gh is not signed in to github.com: gh auth login"
+      - sh: test -n "$GH_REPO"
+        msg: "the remote origin is not a GitHub repository: task release pushes the tag to origin"
+      - sh: 'case "$(gh repo view --json viewerPermission --jq .viewerPermission)" in ADMIN|MAINTAIN|WRITE) ;; *) exit 1 ;; esac'
+        msg: "gh's account may not push to {{.GH_REPO}}: it needs write access (gh auth status shows the account)"
+      - sh: gh run list --workflow release.yml --limit 1 > /dev/null 2>&1
+        msg: "gh cannot read {{.GH_REPO}}'s workflow runs (release.yml): the token needs the repo scope (gh auth refresh -s repo), and release.yml must be on main"
+      # release.yml pushes and signs the images with these
+      - sh: >-
+          names=$(gh secret list --json name --jq '.[].name') &&
+          for n in DOCKERHUB_USERNAME DOCKERHUB_TOKEN COSIGN_PRIVATE_KEY COSIGN_PASSWORD; do echo "$names" | grep -qx "$n" || exit 1; done
+        msg: "{{.GH_REPO}} lacks the secrets release.yml needs (DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, COSIGN_PRIVATE_KEY, COSIGN_PASSWORD), or gh may not list them (admin access): task release:secrets sets them"
+      # the commit to tag
+      - sh: test "$(git rev-parse --abbrev-ref HEAD)" = main
+        msg: "a release is tagged on main: git switch main"
+      - sh: test -z "$(git status --porcelain)"
+        msg: "the working tree has changes: commit or stash them, the tag takes the commit only"
+      - sh: git fetch --quiet origin main && test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+        msg: "the current commit is not origin/main: the release tags it, so git pull (or push through a pull request) first"
+      - sh: "! git rev-parse --quiet --verify refs/tags/{{.TAG}} > /dev/null && test -z \"$(git ls-remote --tags origin refs/tags/{{.TAG}})\""
+        msg: "the tag {{.TAG}} exists already: pick the next version"
+      - sh: '{{if eq .UPGRADE "true"}}kubectl get ns {{.NS}} > /dev/null 2>&1{{else}}true{{end}}'
+        msg: "kubectl does not reach the project's namespace {{.NS}}, which the release updates at the end: task k8s:apply first (or UPGRADE=false)"
+    cmds:
+      - git tag {{.TAG}}
+      - git push origin {{.TAG}}
+      # its run shows up a few seconds after the push. The run of this
+      # commit: a tag deleted and pushed again has an earlier run too
+      - |
+        id=""; tries=0
+        while [ -z "$id" ] && [ $tries -lt 30 ]; do
+          [ $tries -gt 0 ] && sleep 2
+          id=$(gh run list --workflow release.yml --branch {{.TAG}} --event push --commit "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq '.[0].databaseId')
+          tries=$((tries + 1))
+        done
+        [ -n "$id" ] || { echo "no release.yml run for {{.TAG}} after a minute: see gh run list --workflow release.yml"; exit 1; }
+        echo "waiting for release.yml: https://github.com/$GH_REPO/actions/runs/$id"
+        gh run watch "$id" --exit-status --interval 30 > /dev/null || { echo "release.yml failed for {{.TAG}}: gh run view $id --log-failed; the tag stays, fix and release the next version"; exit 1; }
+        echo "release.yml succeeded: https://github.com/$GH_REPO/releases/tag/{{.TAG}}"
+      # a new task run: IMAGE_TAG reaches every k8s task as a global variable
+      - cmd: '"{{.TASK_EXE}}" k8s:upgrade IMAGE_TAG={{.TAG}}'
+        if: '{{eq .UPGRADE "true"}}'
+
+  release:secrets:
+    desc: "Set the repository secrets release.yml needs, from this machine: DOCKERHUB_USERNAME ({{.DOCKERHUB_USER}}), DOCKERHUB_TOKEN (DOCKERHUB_PUSH_TOKEN of .env: a Docker Hub access token with read and write access), COSIGN_PRIVATE_KEY (cosign.key) and COSIGN_PASSWORD (COSIGN_PASS of .env). Prints no value"
+    env:
+      GH_REPO: "{{.GH_REPO}}"
+    preconditions:
+      - sh: command -v gh > /dev/null && gh auth status --hostname github.com > /dev/null 2>&1
+        msg: "gh (the GitHub CLI) is not installed or not signed in: winget install GitHub.cli, then gh auth login"
+      - sh: test "$(gh repo view --json viewerPermission --jq .viewerPermission)" = ADMIN
+        msg: "setting {{.GH_REPO}}'s secrets takes admin access"
+      - sh: test -n "$DOCKERHUB_PUSH_TOKEN"
+        msg: "DOCKERHUB_PUSH_TOKEN is not set: put a Docker Hub access token with read and write access into .env (see .env.example)"
+      - sh: test -n "$COSIGN_PASS"
+        msg: "COSIGN_PASS is not set: put cosign.key's password into .env"
+      - sh: test -f cosign.key
+        msg: "cosign.key is not in the project's root: task cosign:genkey makes a pair (then put cosign.pub into the ClusterImagePolicy)"
+    cmds:
+      - printf '%s' '{{.DOCKERHUB_USER}}' | gh secret set DOCKERHUB_USERNAME
+      - printf '%s' "$DOCKERHUB_PUSH_TOKEN" | gh secret set DOCKERHUB_TOKEN
+      - gh secret set COSIGN_PRIVATE_KEY < cosign.key
+      - printf '%s' "$COSIGN_PASS" | gh secret set COSIGN_PASSWORD
+      - gh secret list
