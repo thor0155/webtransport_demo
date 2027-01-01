@@ -84,7 +84,7 @@ jobs:
 
       # v2, as the images were signed with so far: the signatures stay
       # <digest>.sig tags, the format the cluster's policy-controller reads
-      - uses: sigstore/cosign-installer@v4
+      - uses: sigstore/cosign-installer@v4.1.4 # no v4 major tag: the full version
         with:
           cosign-release: v2.6.4
 
