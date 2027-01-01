@@ -224,7 +224,7 @@ Useful variants (`env=<overlay>` picks another overlay than `local`):
 ```bash
 task k8s:apply:bootstrap ISSUER=staging      # only the certificate (and the rest of bootstrap)
 task k8s:apply:data
-task k8s:apply:migration MIGRATION_TAG=v1
+task k8s:apply:migration IMAGE_TAG=v1.2.3   # MIGRATION_TAG for the migration alone
 task k8s:apply:app
 task k8s:upgrade                   # apply, then restart the apps on the new latest images
 
@@ -313,8 +313,38 @@ and open `https://app.webtransport-demo.thorlinlab.cc/app/` in a browser to use 
 ## Testing
 
 - **Backend unit tests**: `task backend:test` (runs `go test ./...`)
+- **CI**: every pull request runs the checks of `ci.yml` (see [CI and Releases](#ci-and-releases))
 - **Local end-to-end**: run the backend + frontend as described in [Quick Start](#quick-start--run-locally-go-run--npm-run-dev), open two browser sessions in the same room, and confirm messages, join/leave events, and chat history all sync correctly.
 - **Health checks**: the backend exposes `/healthz` (liveness) and `/readyz` (readiness), used by both local `curl` checks and the Kubernetes probes in `deploy/app/base/backend/deployment.yaml`.
+
+## CI and Releases
+
+GitHub Actions (`.github/workflows/`):
+
+| Workflow | When | What |
+|---|---|---|
+| `ci.yml` | pull requests and pushes to `main` that change `app/`, the task files or the workflow | **backend**: `go mod tidy` check, wire, build, vet, tests with `-race` (the Redis/NATS/MongoDB integration tests through testcontainers); **frontend**: lint, build (type check); **e2e**: the compose stack built from the commit (`task docker:up`) and smoke checks (health, readiness, the frontend, `config.js`, the migration's tables). Only the parts that changed run |
+| `release.yml` | a `v*` tag pushed | every `ci.yml` check on the tagged commit, then the **tested** images to Docker Hub as `thorlin/<image>:<tag>`, signed with cosign (the ClusterImagePolicy admits only signed images), `:latest` moved when the tag is the newest release (not a pre-release such as `v1.2.3-rc.1`), and the GitHub release with generated notes |
+| `claude-code-review.yml`, `claude.yml` | pull requests, `@claude` | Claude's code review (see [docs/github-actions-guide.md](docs/github-actions-guide.md)) |
+
+Release from your machine (on `main`, with the commit pushed):
+
+```bash
+task release TAG=v1.2.3                 # tag, wait for release.yml, then k8s:upgrade IMAGE_TAG=v1.2.3
+task release TAG=v1.3.0-rc.1            # a pre-release: :latest stays
+task release TAG=v1.2.3 UPGRADE=false   # leave the local Kubernetes as it is
+task k8s:upgrade IMAGE_TAG=v1.2.3       # deploy a published release later (or roll back to one)
+```
+
+Before it tags anything, `task release` checks: the tag is SemVer and new, the checkout is `main`, clean and at `origin/main`; `gh` is installed and signed in, its account may push to the repository and read its workflow runs and secrets; the repository has the secrets `release.yml` needs; `kubectl` reaches the namespace (unless `UPGRADE=false`). A failed `release.yml` keeps the tag: fix it and release the next version.
+
+The repository secrets, once (needs admin access; prints no value):
+
+```bash
+task release:secrets   # DOCKERHUB_USERNAME, DOCKERHUB_TOKEN (DOCKERHUB_PUSH_TOKEN of .env), COSIGN_PRIVATE_KEY (cosign.key), COSIGN_PASSWORD (COSIGN_PASS of .env)
+```
+
+`task k8s:apply` / `k8s:upgrade` without `IMAGE_TAG` deploy `:latest`, the newest release.
 
 ## Useful Task Commands
 
