@@ -221,7 +221,19 @@ task k8s:restart                   # rolling restart backend + frontend
 task k8s:delete                    # remove the project but its data (PVCs) and certificate
 task k8s:delete:all                # remove everything the project installed, data included
 task k8s:delete:all ADDONS=true    # ... and the shared cert-manager and Envoy Gateway too
+task k8s:delete:legacy             # once: remove a deployment of the old layout (see below)
 ```
+
+### Upgrading from the old layout
+
+Earlier versions deployed into the namespace named after the overlay (`env=local`: namespace `local`), with the cluster-scoped objects `GatewayClass envoy-gateway`, `ClusterIssuer letsencrypt-dns-staging` / `letsencrypt-dns-production` and `ClusterImagePolicy demo-image-policy`. A cluster that still runs it needs that deployment removed once before `task k8s:apply`: its Gateway holds the host ports (the new Gateway stays `Programmed=False`), and its MongoDB operator's cluster roles stop the new one from installing.
+
+```bash
+task k8s:delete:legacy                  # namespace local; LEGACY_NS=<name> for another
+task k8s:apply
+```
+
+`k8s:delete:legacy` deletes that namespace **with its data** (PVCs). To keep the old data, back it up first (e.g. `kubectl exec` with `mysqldump` / `mongodump`).
 
 ### Networking overview
 

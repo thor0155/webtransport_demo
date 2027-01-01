@@ -9,6 +9,8 @@
 #   task k8s:delete      remove the project but its data (the PVCs) and certificate
 #   task k8s:delete:all  remove everything the project installed, data included
 #                        (ADDONS=true: also the shared cert-manager and Envoy Gateway)
+#   task k8s:delete:legacy  once, after upgrading from the layout that deployed
+#                        into namespace <env> (local): removes that deployment
 # Add-ons: cert-manager and Envoy Gateway are shared cluster add-ons (other
 # projects may use them); redis-operator and the sigstore policy-controller
 # run in their own namespaces; the MongoDB operator runs in {{.NS}}.
@@ -126,7 +128,9 @@ tasks:
         if: '{{if eq .RESTART "true"}}true{{else}}false{{end}}'
       - kubectl rollout status -n {{.NS}} deployment/backend --timeout=300s
       - kubectl rollout status -n {{.NS}} deployment/frontend --timeout=300s
-      - kubectl wait -n {{.NS}} --for=condition=Programmed gateway/eg --timeout=180s
+      - >-
+        kubectl wait -n {{.NS}} --for=condition=Programmed gateway/eg --timeout=180s
+        || { echo "The Gateway got no address. On Docker Desktop its LoadBalancer takes 443/tcp, 443/udp and 8443/udp on the host: the compose stack (task docker:down) or a Gateway of the old layout (task k8s:delete:legacy) may hold them, see kubectl describe svc -n envoy-gateway-system"; exit 1; }
 
   # ------------------------------------------------------------- secrets
   # Checks whether an environment variable is set, without printing its value.
@@ -266,6 +270,41 @@ tasks:
       - task: :sigstore:uninstall
       - task: delete:addons
         if: '{{if eq .ADDONS "true"}}true{{else}}false{{end}}'
+
+  # Before this project moved to its own namespace, it deployed into the
+  # namespace named after the overlay (env=local: namespace local) with
+  # cluster-scoped objects of other names. Their Gateway still holds the host
+  # ports on Docker Desktop, and their MongoDB operator's cluster roles stop
+  # the new one from installing. Run once after upgrading.
+  delete:legacy:
+    desc: "Remove a deployment of the old layout: the namespace LEGACY_NS (default local) with its data, its MongoDB operator, and the old cluster-scoped objects (GatewayClass envoy-gateway, ClusterIssuers letsencrypt-dns-*, ClusterImagePolicy demo-image-policy, their ACME accounts)"
+    vars:
+      LEGACY_NS: '{{.LEGACY_NS | default "local"}}'
+    preconditions:
+      - sh: '[ "{{.LEGACY_NS}}" != "{{.NS}}" ]'
+        msg: "LEGACY_NS is the project's namespace {{.NS}}: use k8s:delete:all for it"
+    prompt: "This deletes the namespace {{.LEGACY_NS}} with all its data (PersistentVolumeClaims) and the old layout's cluster-scoped objects. Continue?"
+    cmds:
+      # the Gateway first, so Envoy Gateway removes its Envoy and frees the
+      # host ports; the operators' resources while the operators run (their
+      # finalizers). ignore_error: a kind whose CRD is not installed
+      - cmd: kubectl delete gateway -n {{.LEGACY_NS}} --all --ignore-not-found --wait=true
+        ignore_error: true
+      - cmd: kubectl delete mongodbcommunity -n {{.LEGACY_NS}} --all --ignore-not-found --wait=true
+        ignore_error: true
+      - cmd: kubectl delete redisreplication,redissentinel -n {{.LEGACY_NS}} --all --ignore-not-found --wait=true
+        ignore_error: true
+      - cmd: helm uninstall mongodb-kubernetes-operator -n {{.LEGACY_NS}} --wait
+        ignore_error: true
+      - kubectl delete ns {{.LEGACY_NS}} --ignore-not-found --wait=true
+      - cmd: kubectl delete gatewayclass envoy-gateway --ignore-not-found
+        ignore_error: true
+      - cmd: kubectl delete clusterissuer letsencrypt-dns-staging letsencrypt-dns-production --ignore-not-found
+        ignore_error: true
+      - cmd: kubectl delete clusterimagepolicy demo-image-policy --ignore-not-found
+        ignore_error: true
+      - cmd: kubectl delete secret -n cert-manager letsencrypt-dns-thorlinlab letsencrypt-dns-staging-thorlinlab --ignore-not-found
+        ignore_error: true
 
   delete:addons:
     internal: true

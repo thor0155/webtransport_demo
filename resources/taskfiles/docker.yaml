@@ -94,10 +94,11 @@ tasks:
   # -------------------------------------------------------------------------
   # port-forward: like `kubectl port-forward`. Each forward is a throwaway
   # socat container on the compose network, bound to 127.0.0.1 only, on the
-  # ports configs/*.local.yaml expect (override with MYSQL_HOST_PORT etc.).
-  # MongoDB's replica set names its member mongo:27017, which the driver
-  # connects to: for `go run` on this machine, add "127.0.0.1 mongo" to the
-  # hosts file.
+  # ports configs/*.local.yaml expect. MYSQL_HOST_PORT, REDIS_HOST_PORT and
+  # NATS_HOST_PORT move them, and task backend:run follows (backend.yaml).
+  # MongoDB stays on 27017: its replica set names its member mongo:27017,
+  # which the driver connects to whatever address it starts from, so for
+  # `go run` on this machine add "127.0.0.1 mongo" to the hosts file.
   # -------------------------------------------------------------------------
   forward:
     desc: Port-forward the data stores to 127.0.0.1 (for task backend:run); stop with docker:forward:stop
@@ -105,7 +106,7 @@ tasks:
       - task: _forward
         vars: { NAME: mysql, TARGET: "mysql:3306", HOST_PORT: "${MYSQL_HOST_PORT:-3306}" }
       - task: _forward
-        vars: { NAME: mongo, TARGET: "mongo:27017", HOST_PORT: "${MONGO_HOST_PORT:-27017}" }
+        vars: { NAME: mongo, TARGET: "mongo:27017", HOST_PORT: "27017", HINT: "stop it: MongoDB's port cannot move, its replica set member is mongo:27017" }
       - task: _forward
         vars: { NAME: redis, TARGET: "redis:6379", HOST_PORT: "${REDIS_HOST_PORT:-6379}" }
       - task: _forward
@@ -120,6 +121,8 @@ tasks:
 
   _forward:
     internal: true
+    vars:
+      HINT: '{{.HINT | default (print "stop it, or set " (upper .NAME) "_HOST_PORT in .env (task backend:run uses it too)")}}'
     status:
       - docker ps --filter "name=^{{.FORWARD_PREFIX}}-{{.NAME}}$" --format x | grep -q x
     cmds:
@@ -127,7 +130,7 @@ tasks:
         docker run -d --rm --name {{.FORWARD_PREFIX}}-{{.NAME}} --network {{.NETWORK}}
         -p 127.0.0.1:{{.HOST_PORT}}:9000 {{.SOCAT_IMAGE}}
         TCP-LISTEN:9000,fork,reuseaddr TCP:{{.TARGET}} > /dev/null
-        || { echo "127.0.0.1:{{.HOST_PORT}} is taken (another container or a local server): stop it, or set {{upper .NAME}}_HOST_PORT in .env"; exit 1; }
+        || { echo "127.0.0.1:{{.HOST_PORT}} is taken (another container or a local server): {{.HINT}}"; exit 1; }
 
   # ------------------------------------------------------------- shells
   mysql:
