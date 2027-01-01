@@ -324,7 +324,7 @@ GitHub Actions (`.github/workflows/`):
 | Workflow | When | What |
 |---|---|---|
 | `ci.yml` | pull requests and pushes to `main` that change `app/`, the task files or the workflow | **backend**: `go mod tidy` check, wire, build, vet, tests with `-race` (the Redis/NATS/MongoDB integration tests through testcontainers); **frontend**: lint, build (type check); **e2e**: the compose stack built from the commit (`task docker:up`) and smoke checks (health, readiness, the frontend, `config.js`, the migration's tables). Only the parts that changed run |
-| `release.yml` | a `v*` tag pushed | every `ci.yml` check on the tagged commit, then the **tested** images to Docker Hub as `thorlin/<image>:<tag>`, signed with cosign (the ClusterImagePolicy admits only signed images), `:latest` moved when the tag is the newest release (not a pre-release such as `v1.2.3-rc.1`), and the GitHub release with generated notes |
+| `release.yml` | a `v*` tag pushed | every `ci.yml` check on the tagged commit, then the **tested** images to Docker Hub as `thorlin/<image>:<tag>` (the images are named `<project>-<service>`: `webtransport-demo-backend-server`, `webtransport-demo-backend-migrate`, `webtransport-demo-frontend`), signed with cosign (the ClusterImagePolicy admits only signed images), `:latest` moved when the tag is the newest release (not a pre-release such as `v1.2.3-rc.1`), and the GitHub release with generated notes |
 | `claude-code-review.yml`, `claude.yml` | pull requests, `@claude` | Claude's code review (see [docs/github-actions-guide.md](docs/github-actions-guide.md)) |
 
 Release from your machine (on `main`, with the commit pushed):

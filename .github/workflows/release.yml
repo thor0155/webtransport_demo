@@ -88,13 +88,13 @@ jobs:
         with:
           cosign-release: v2.6.4
 
-      # demo-backend-server:latest -> thorlin/demo-backend-server:v1.2.3, signed
+      # webtransport-demo-backend-server:latest -> thorlin/webtransport-demo-backend-server:v1.2.3, signed
       - name: Push and sign
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
-          images=$(docker compose -f app/docker-compose.yaml --profile backend --profile web config --images | grep '^demo-')
+          images=$(docker compose -f app/docker-compose.yaml --profile backend --profile web config --images | grep '^webtransport-demo-')
           echo "$images" > "$RUNNER_TEMP/images.txt"
           for image in $images; do
             repo="$NAMESPACE/${image%%:*}"

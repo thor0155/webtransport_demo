@@ -202,7 +202,7 @@ jobs:
       - name: Save the tested images
         if: inputs.version != ''
         run: |
-          images=$(docker compose -f app/docker-compose.yaml --profile backend --profile web config --images | grep '^demo-')
+          images=$(docker compose -f app/docker-compose.yaml --profile backend --profile web config --images | grep '^webtransport-demo-')
           echo "$images"
           docker save $images | gzip > "$RUNNER_TEMP/images.tar.gz"
       - uses: actions/upload-artifact@v7

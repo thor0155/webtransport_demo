@@ -15,7 +15,7 @@ vars:
   FORWARD_PREFIX: webtransport-demo-fwd
   SOCAT_IMAGE: alpine/socat:latest
   # the images compose builds, tagged {{.repository}}/<name> for Kubernetes
-  IMAGES: demo-backend-server demo-backend-migrate demo-frontend
+  IMAGES: webtransport-demo-backend-server webtransport-demo-backend-migrate webtransport-demo-frontend
 
 tasks:
   # ------------------------------------------------------------- stack
@@ -169,6 +169,6 @@ tasks:
         cmd: docker push {{.repository}}/{{.ITEM}}:latest
 
   digest:
-    desc: "Show an image's registry digest, e.g. task docker:digest package=demo-backend-server"
+    desc: "Show an image's registry digest, e.g. task docker:digest package=webtransport-demo-backend-server"
     cmds:
       - docker inspect --format='{{"{{"}}index .RepoDigests 0{{"}}"}}' {{.repository}}/{{.package}}:{{.version}} | cut -d@ -f2

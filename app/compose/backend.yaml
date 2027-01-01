@@ -19,7 +19,7 @@ x-db-env: &db-env
 
 services:
   backend-migrate:
-    image: demo-backend-migrate:${TAG:-latest}
+    image: webtransport-demo-backend-migrate:${TAG:-latest}
     profiles: [backend]
     build:
       context: ./backend
@@ -33,7 +33,7 @@ services:
     restart: "no"
 
   backend-server:
-    image: demo-backend-server:${TAG:-latest}
+    image: webtransport-demo-backend-server:${TAG:-latest}
     profiles: [backend]
     build:
       context: ./backend

@@ -27,7 +27,7 @@ spec:
       containers:
         - name: gorm
           imagePullPolicy: Always
-          image: demo-backend-migrate:latest
+          image: webtransport-demo-backend-migrate:latest
           args:
           - migrate
           - gorm
@@ -39,7 +39,7 @@ spec:
 
         - name: mongodb
           imagePullPolicy: Always
-          image: demo-backend-migrate:latest
+          image: webtransport-demo-backend-migrate:latest
           args:
             - migrate
             - mongodb
