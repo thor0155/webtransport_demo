@@ -18,6 +18,9 @@ spec:
         cpu: 250m
         memory: 512Mi
   storage:
+    # Without this the operator's finalizer deletes the PVCs with the RedisReplication,
+    # so task k8s:delete would lose the data. k8s:delete:all removes them with the namespace
+    keepAfterDelete: true
     volumeClaimTemplate:
       spec:
         accessModes: ["ReadWriteOnce"]
