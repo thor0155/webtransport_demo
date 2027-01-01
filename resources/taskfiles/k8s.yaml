@@ -108,7 +108,10 @@ tasks:
       # changing the issuer makes cert-manager issue the certificate again
       # (the domain changing does too)
       - kubectl kustomize {{.DEPLOY_DIR}}/bootstrap/overlays/{{.BOOTSTRAP}} | {{.FILL_DOMAIN}} | kubectl apply -f -
-      # DNS-01 waits for the TXT record to propagate: a few minutes
+      # DNS-01 waits for the TXT record to propagate: a few minutes. Right
+      # after a change (another issuer or domain) the old Ready=True does not
+      # count: kubectl wait takes a condition only when its observedGeneration
+      # is the Certificate's generation, so it waits for the new certificate
       - kubectl wait -n {{.NS}} --for=condition=Ready certificate/{{.CERT}} --timeout=600s
 
   # ------------------------------------------------------------- data
