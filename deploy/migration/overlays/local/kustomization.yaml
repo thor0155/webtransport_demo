@@ -1,0 +1,33 @@
+# The migration Job (gorm and mongodb, one container each) against the data
+# stores of deploy/data/overlays/local. k8s:apply:migration deletes the Job of
+# the last run first (a Job's pod template is immutable), applies this and
+# waits until it completes; MIGRATION_TAG=<tag> runs another image tag.
+namespace: webtransport-demo
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+resources:
+  - ../../base
+
+images:
+  - name: demo-backend-migrate
+    newName: docker.io/thorlin/demo-backend-migrate
+    newTag: latest
+
+# the same values as the backend's (deploy/app/overlays/local)
+secretGenerator:
+  - name: migration-secret
+    literals:
+      - DB_MONGODB_USERNAME=my_app
+      - DB_MONGODB_PASSWORD=mypassword
+      - DB_MYSQL_PASSWORD=mypassword
+      - DB_REDIS_PASSWORD=mypassword
+
+configMapGenerator:
+  - name: migration-config
+    literals:
+      - DB_REDIS_MODE=sentinel
+      - DB_MONGODB_REPLICA_SET=mongodb
+      - DB_MONGODB_HOSTS=mongodb-svc:27017
+      - DB_REDIS_ENDPOINTS=redis-sentinel-sentinel:26379

@@ -1,144 +1,171 @@
+# Docker Compose, the local full stack (app/docker-compose.yaml), and the
+# images for Kubernetes.
+#   task docker:up      build, then start everything    task docker:down   stop
+#   task docker:infra   the data stores only            task docker:reset  stop, DELETE the data
+#   task docker:forward the data stores on 127.0.0.1, for `task backend:run`
+#   task docker:push    tag and push the images to {{.repository}} (Kubernetes pulls them)
 version: "3"
 
 vars:
-  APP_ENV: '{{.APP_ENV | default "production"}}'
+  # every profile: down, ps and logs reach whatever was started
+  COMPOSE: docker compose --profile "*"
+  PROFILES: --profile backend --profile web
+  # compose project "webtransport-demo" -> default network name
+  NETWORK: webtransport-demo_default
+  FORWARD_PREFIX: webtransport-demo-fwd
+  SOCAT_IMAGE: alpine/socat:latest
+  # the images compose builds, tagged {{.repository}}/<name> for Kubernetes
+  IMAGES: demo-backend-server demo-backend-migrate demo-frontend
 
 tasks:
-  run:backend:migrate:
-    desc: Start backend migrator container
+  # ------------------------------------------------------------- stack
+  build:
+    desc: Build the backend (server, migration) and frontend images
     dir: "{{.DOCKER_COMPOSE_DIR}}"
+    env:
+      APP_ENV_NAME: '{{.APP_ENV | default "production"}}'
+      BUILD_VERSION: "{{.BUILD_VERSION}}"
+      BUILD_DATE: "{{.BUILD_DATE}}"
+      BUILD_COMMIT: "{{.BUILD_COMMIT}}"
+      BUILD_BRANCH: "{{.BUILD_BRANCH}}"
     cmds:
-      - docker compose run --rm backend_migrate migrate gorm
-      - docker compose run --rm backend_migrate migrate mongodb
+      - docker compose {{.PROFILES}} build
 
+  # Builds first, so a container never runs an image older than the code:
+  # compose would otherwise start whatever image of that name exists. The
+  # build cache keeps an unchanged image's rebuild short, and up recreates
+  # only the containers whose image changed.
   up:
-    desc: Start full stack with docker-compose
+    desc: "Build the images, then start everything: data stores, migration, backend (:8080, :8443/udp) and frontend (http://localhost:5173); waits until they are up"
     dir: "{{.DOCKER_COMPOSE_DIR}}"
     cmds:
-      # - docker compose up --build
-      - docker compose up -d
+      - task: build
+      - docker compose {{.PROFILES}} up -d --wait
+
+  infra:
+    desc: Start the data stores only (MySQL, MongoDB, Redis, NATS); no ports are published, see docker:forward
+    dir: "{{.DOCKER_COMPOSE_DIR}}"
+    cmds:
+      - docker compose --profile infra up -d --wait
+
+  migrate:
+    desc: Run the migration again (gorm, then mongodb) against the running data stores
+    dir: "{{.DOCKER_COMPOSE_DIR}}"
+    cmds:
+      - docker compose {{.PROFILES}} run --rm backend-migrate
 
   down:
-    desc: Stop docker-compose
+    desc: Stop every container of the stack, whichever profile started it (keeps the data volumes)
     dir: "{{.DOCKER_COMPOSE_DIR}}"
     cmds:
-      - docker compose down
-  
+      - task: forward:stop
+      - "{{.COMPOSE}} down --remove-orphans"
+
+  reset:
+    desc: Stop the stack and DELETE its data volumes (MySQL, MongoDB)
+    dir: "{{.DOCKER_COMPOSE_DIR}}"
+    prompt: This deletes all local MySQL and MongoDB data. Continue?
+    cmds:
+      - task: forward:stop
+      - "{{.COMPOSE}} down -v --remove-orphans"
+
+  clean:
+    desc: "Remove everything of the stack at once: containers, data volumes, port-forwards and the images it built (and their {{.repository}} tags)"
+    dir: "{{.DOCKER_COMPOSE_DIR}}"
+    prompt: This deletes all local MySQL and MongoDB data and the stack's images. Continue?
+    cmds:
+      - task: forward:stop
+      - "{{.COMPOSE}} down -v --remove-orphans --rmi local"
+      - for: { var: IMAGES, split: " " }
+        cmd: docker image rm -f {{.ITEM}}:latest {{.repository}}/{{.ITEM}}:latest > /dev/null 2>&1 || true
+
   ps:
-    desc: Show running containers
+    desc: Show the stack's containers
     dir: "{{.DOCKER_COMPOSE_DIR}}"
     cmds:
-      - docker compose ps
+      - "{{.COMPOSE}} ps -a"
 
   logs:
-    desc: Show docker logs
+    desc: "Follow logs, e.g. task docker:logs -- backend-server"
     dir: "{{.DOCKER_COMPOSE_DIR}}"
     cmds:
-      - docker compose logs -f
+      - "{{.COMPOSE}} logs -f {{.CLI_ARGS}}"
 
-  build:
-    desc: Build docker images
-    dir: "{{.DOCKER_COMPOSE_DIR}}"
+  # -------------------------------------------------------------------------
+  # port-forward: like `kubectl port-forward`. Each forward is a throwaway
+  # socat container on the compose network, bound to 127.0.0.1 only, on the
+  # ports configs/*.local.yaml expect (override with MYSQL_HOST_PORT etc.).
+  # MongoDB's replica set names its member mongo:27017, which the driver
+  # connects to: for `go run` on this machine, add "127.0.0.1 mongo" to the
+  # hosts file.
+  # -------------------------------------------------------------------------
+  forward:
+    desc: Port-forward the data stores to 127.0.0.1 (for task backend:run); stop with docker:forward:stop
     cmds:
-      - task: build:backend
-      - task: build:frontend
-  
-  build:backend:
-    desc: Build backend docker image
-    dir: "{{.DOCKER_COMPOSE_DIR}}"
-    cmds:
-      - task: build:backend:server
-      - task: build:backend:migrate
+      - task: _forward
+        vars: { NAME: mysql, TARGET: "mysql:3306", HOST_PORT: "${MYSQL_HOST_PORT:-3306}" }
+      - task: _forward
+        vars: { NAME: mongo, TARGET: "mongo:27017", HOST_PORT: "${MONGO_HOST_PORT:-27017}" }
+      - task: _forward
+        vars: { NAME: redis, TARGET: "redis:6379", HOST_PORT: "${REDIS_HOST_PORT:-6379}" }
+      - task: _forward
+        vars: { NAME: nats, TARGET: "nats:4222", HOST_PORT: "${NATS_HOST_PORT:-4222}" }
+      - docker ps --filter "name={{.FORWARD_PREFIX}}-" --format "table {{"{{"}}.Names{{"}}"}}	{{"{{"}}.Ports{{"}}"}}"
 
-  build:backend:migrate:
-    desc: Build backend migrator docker image
-    dir: "{{.DOCKER_COMPOSE_DIR}}"
+  forward:stop:
+    desc: Stop all port-forwards
     cmds:
-      - docker compose build backend_migrate
-      - task: tag
-        vars:
-          package: 'demo-backend-migrate'
-    env:
-      BACKEND_MIGRATE_ENV_NAME: '{{.APP_ENV}}'
-      BACKEND_MIGRATE_BUILD_VERSION: '{{.BUILD_VERSION}}'
-      BACKEND_MIGRATE_BUILD_DATE: '{{.BUILD_DATE}}'
-      BACKEND_MIGRATE_BUILD_COMMIT: '{{.BUILD_COMMIT}}'
-      BACKEND_MIGRATE_BUILD_BRANCH: '{{.BUILD_BRANCH}}'
-      
-  build:backend:server:
-    desc: Build backend server docker image
-    dir: "{{.DOCKER_COMPOSE_DIR}}"
-    cmds:
-      - docker compose build backend_server
-      - task: tag
-        vars:
-          package: 'demo-backend-server'
-    env:
-      BACKEND_SERVER_ENV_NAME: '{{.APP_ENV}}'
-      BACKEND_SERVER_BUILD_VERSION: '{{.BUILD_VERSION}}'
-      BACKEND_SERVER_BUILD_DATE: '{{.BUILD_DATE}}'
-      BACKEND_SERVER_BUILD_COMMIT: '{{.BUILD_COMMIT}}'
-      BACKEND_SERVER_BUILD_BRANCH: '{{.BUILD_BRANCH}}'
+      - for: [mysql, mongo, redis, nats]
+        cmd: docker rm -f {{.FORWARD_PREFIX}}-{{.ITEM}} > /dev/null 2>&1 || true
 
-  build:frontend:
-    desc: Build frontend docker image
-    dir: "{{.DOCKER_COMPOSE_DIR}}"
+  _forward:
+    internal: true
+    status:
+      - docker ps --filter "name=^{{.FORWARD_PREFIX}}-{{.NAME}}$" --format x | grep -q x
     cmds:
-      - docker compose build frontend
+      - >-
+        docker run -d --rm --name {{.FORWARD_PREFIX}}-{{.NAME}} --network {{.NETWORK}}
+        -p 127.0.0.1:{{.HOST_PORT}}:9000 {{.SOCAT_IMAGE}}
+        TCP-LISTEN:9000,fork,reuseaddr TCP:{{.TARGET}} > /dev/null
+        || { echo "127.0.0.1:{{.HOST_PORT}} is taken (another container or a local server): stop it, or set {{upper .NAME}}_HOST_PORT in .env"; exit 1; }
+
+  # ------------------------------------------------------------- shells
+  mysql:
+    desc: "MySQL shell as root, e.g. task docker:mysql -- demo"
+    dir: "{{.DOCKER_COMPOSE_DIR}}"
+    interactive: true
+    cmds:
+      - docker compose exec mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" {{.CLI_ARGS}}'
+
+  mongo:
+    desc: "mongosh as root, e.g. task docker:mongo -- demo"
+    dir: "{{.DOCKER_COMPOSE_DIR}}"
+    interactive: true
+    cmds:
+      - docker compose exec mongo sh -c 'mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin {{.CLI_ARGS}}'
+
+  redis:
+    desc: "redis-cli, e.g. task docker:redis -- keys '*'"
+    dir: "{{.DOCKER_COMPOSE_DIR}}"
+    interactive: true
+    cmds:
+      - docker compose exec redis redis-cli {{.CLI_ARGS}}
+
+  # ------------------------------------------------------------- registry
+  tag:
+    desc: "Tag the images for the registry: {{.repository}}/<image>:latest"
+    cmds:
+      - for: { var: IMAGES, split: " " }
+        cmd: docker tag {{.ITEM}}:latest {{.repository}}/{{.ITEM}}:latest
+
+  push:
+    desc: "Tag and push the images to {{.repository}}, where Kubernetes pulls them from (docker login first)"
+    cmds:
       - task: tag
-        vars:
-          package: 'demo-frontend'
+      - for: { var: IMAGES, split: " " }
+        cmd: docker push {{.repository}}/{{.ITEM}}:latest
 
   digest:
-    desc: Show docker image digest
+    desc: "Show an image's registry digest, e.g. task docker:digest package=demo-backend-server"
     cmds:
-      - docker inspect --format='{{"{{"}}index .RepoDigests 0{{"}}"}}' {{.package}}:{{.version}} | cut -d@ -f2
-  
-  tag:
-    desc: Tag docker image
-    vars:
-      source_tag: '{{.source_tag | default "latest"}}'
-      dest_tag: '{{.dest_tag | default "latest"}}'
-      source: '{{.package}}:{{.source_tag}}'
-      dest: '{{.repository}}/{{.package}}:{{.dest_tag}}'
-    cmds:
-      - docker tag {{.source}} {{.dest}}
-      
-  tag:all:
-    desc: Tag all docker images
-    cmds:
-      - task: tag
-        vars:
-          package: 'demo-backend-server'
-      - task: tag
-        vars:
-          package: 'demo-backend-migrate'
-      - task: tag
-        vars:
-          package: 'demo-frontend'
-  
-  _push:
-    internal: true
-    desc: Push docker image to registry
-    cmds:
-      - docker push {{.repository}}/{{.package}}:{{.version}}
-  push:
-    desc: Push docker images to registry
-    cmds:
-      - task: push:backend
-      - task: push:frontend
-  push:backend:
-    desc: Push backend docker images to registry
-    cmds:
-      - task: _push
-        vars:
-          package: 'demo-backend-server'
-      - task: _push
-        vars:
-          package: 'demo-backend-migrate'
-  push:frontend:
-    desc: Push frontend docker image to registry
-    cmds:
-      - task: _push
-        vars:
-          package: 'demo-frontend'
+      - docker inspect --format='{{"{{"}}index .RepoDigests 0{{"}}"}}' {{.repository}}/{{.package}}:{{.version}} | cut -d@ -f2

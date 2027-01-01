@@ -4,7 +4,7 @@ metadata:
   name: my-cert-keygen
 spec:
   issuerRef:
-    name: letsencrypt-dns-production
+    name: webtransport-demo-letsencrypt-production
     kind: ClusterIssuer
   dnsNames:
     - "wt.thorlinlab.cc"

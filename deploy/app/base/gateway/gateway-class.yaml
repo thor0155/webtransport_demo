@@ -1,6 +1,9 @@
+# Cluster-scoped: named after the project, so it never clashes with another
+# project's class on the same Envoy Gateway controller, and k8s:delete:all
+# removes it. Each GatewayClass gets Envoy proxies of its own.
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
 metadata:
-  name: envoy-gateway
+  name: webtransport-demo
 spec:
   controllerName: gateway.envoyproxy.io/gatewayclass-controller

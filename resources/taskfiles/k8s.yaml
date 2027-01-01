@@ -1,200 +1,134 @@
+# Kubernetes, on a local cluster (Docker Desktop). Everything of the project
+# lives in the webtransport-demo namespace ({{.NS}}); its few cluster-scoped
+# objects (the ClusterIssuers, the GatewayClass, the ClusterImagePolicy) carry
+# the webtransport-demo prefix. The manifests are deploy/*/overlays/<env>
+# (env=local by default).
+#   task k8s:apply       deploy everything in order, waiting for each step
+#   task k8s:upgrade     k8s:apply, then restart the apps on the new latest images
+#   task k8s:status      what runs in the namespace
+#   task k8s:delete      remove the project but its data (the PVCs) and certificate
+#   task k8s:delete:all  remove everything the project installed, data included
+#                        (ADDONS=true: also the shared cert-manager and Envoy Gateway)
+# Add-ons: cert-manager and Envoy Gateway are shared cluster add-ons (other
+# projects may use them); redis-operator and the sigstore policy-controller
+# run in their own namespaces; the MongoDB operator runs in {{.NS}}.
 version: "3"
+
+vars:
+  OVERLAY: "{{.env}}"
+  CERT: my-cert-keygen
+  MIGRATION_TAG: '{{.MIGRATION_TAG | default "latest"}}'
+  # the project's cluster-scoped objects
+  CLUSTER_ISSUERS: "{{.PROJECT}}-letsencrypt-staging {{.PROJECT}}-letsencrypt-production"
 
 tasks:
   apply:
-    desc: Apply k8s manifests
+    desc: "Deploy everything in order: bootstrap, data, migration, app (waits until each is ready)"
     cmds:
       - task: apply:bootstrap
       - task: apply:data
       - task: apply:migration
       - task: apply:app
 
-  apply:migration:
-    desc: Apply k8s manifests for migration only
-    status:
-      - kubectl get job migration-{{.migration_tag}} -n {{.env}}
-    deps:
-      - create:namespace
-      - :migration:prepare
+  upgrade:
+    desc: "k8s:apply, then restart the backend and frontend so they pull the new latest images (a Deployment whose manifest did not change keeps its pods otherwise)"
     cmds:
-      - kubectl apply -k deploy/migration/.overlays/{{.env}}
-      - task: wait
-        vars:
-          kind: "job"
-          name: "migration-{{.migration_tag}}"
-          condition: "SuccessCriteriaMet"
+      - task: apply:bootstrap
+      - task: apply:data
+      - task: apply:migration
+      - task: apply:app
+        vars: { RESTART: "true" }
 
-  apply:app:
-    desc: Apply k8s manifests for app only
-    status:
-      - kubectl get deployment backend -n {{.env}}
-      - kubectl get deployment frontend -n {{.env}}
-    deps:
-      - :envoy:install
-      - create:namespace
+  namespace:
+    desc: "Create the {{.NS}} namespace: only signed images of the registry run in it (sigstore policy-controller)"
     cmds:
-      - kubectl apply -k deploy/app/overlays/{{.env}}
+      - kubectl get ns {{.NS}} > /dev/null 2>&1 || kubectl create ns {{.NS}}
+      - kubectl label ns {{.NS}} --overwrite app.kubernetes.io/part-of={{.PROJECT}} policy.sigstore.dev/include=true
 
+  # ------------------------------------------------------------- bootstrap
   apply:bootstrap:
-    desc: Apply k8s manifests for bootstrap only
-    vars:
-      cert: '{{.cert | default "my-cert-keygen"}}'
-    deps:
-      - :sigstore:install
-      - :cert:install
-      - create:namespace
+    desc: "The namespace, the image policy, the issuers and the TLS certificate (waits until it is issued), the image pull secret"
     cmds:
-      - kubectl apply -k deploy/bootstrap/overlays/{{.env}}
-      - task: wait
-        vars:
-          kind: "certificate"
-          name: "{{.cert}}"
-          timeout: 120
+      # one after another: cert-manager's webhook must run before the
+      # ClusterIssuers are applied, the policy-controller's before the pods
+      - task: :sigstore:install
+      - task: :cert:install
+      - task: namespace
+      - task: secret:dockerhub
+      - kubectl apply -k {{.DEPLOY_DIR}}/bootstrap/overlays/{{.OVERLAY}}
+      # DNS-01 waits for the TXT record to propagate: a few minutes
+      - kubectl wait -n {{.NS}} --for=condition=Ready certificate/{{.CERT}} --timeout=600s
 
+  # ------------------------------------------------------------- data
   apply:data:
-    desc: Apply k8s manifests for data only
-    deps:
-      - create:namespace
-    vars:
-      target_option: '{{if eq .env "local"}}local{{else}}default{{end}}'
+    desc: "MySQL, MongoDB (MongoDB operator), Redis with Sentinel (redis-operator), NATS (waits until they are ready)"
     cmds:
-      - task: apply:data:{{.target_option}}
+      - task: namespace
+      - task: :redis-op:install
+      - task: :mongodb-op:install
+      - kubectl apply -k {{.DEPLOY_DIR}}/data/overlays/{{.OVERLAY}}
+      - kubectl rollout status -n {{.NS}} statefulset/mysql --timeout=300s
+      - kubectl rollout status -n {{.NS}} deployment/nats --timeout=120s
+      # the operators make the StatefulSets: wait until they exist, then until ready
+      - kubectl wait -n {{.NS}} --for=jsonpath='{.status.phase}'=Running mongodbcommunity/mongodb --timeout=600s
+      - task: wait:created
+        vars: { RESOURCE: statefulset/redis-replication, TIMEOUT: 120 }
+      - kubectl rollout status -n {{.NS}} statefulset/redis-replication --timeout=300s
+      - task: wait:created
+        vars: { RESOURCE: statefulset/redis-sentinel-sentinel, TIMEOUT: 180 }
+      - kubectl rollout status -n {{.NS}} statefulset/redis-sentinel-sentinel --timeout=300s
 
-  apply:data:local:
+  wait:created:
     internal: true
-    deps:
-      - :redis-op:install
-      - :mongodb-op:install
-    cmds:
-      - task: apply:data:default
-      - task: wait
-        vars:
-          kind: "mongodbcommunity"
-          name: "mongodb"
-          timeout: 120
-          cond_field: "jsonpath='{.status.phase}'"
-          condition: "Running"
-      - task: wait
-        vars:
-          kind: "statefulset"
-          name: "redis-sentinel-sentinel"
-          cond_field: "jsonpath='{.status.readyReplicas}'"
-          condition: 1
-      - task: wait
-        vars:
-          kind: "statefulset"
-          name: "mysql"
-          cond_field: "jsonpath='{.status.readyReplicas}'"
-          condition: 1
-
-  apply:data:default:
-    internal: true
-    cmds:
-      - kubectl apply -k deploy/data/overlays/{{.env}}
-  
-  create:namespace:
-    desc: Create k8s namespace
-    status:
-      - kubectl get ns {{.env}}
-    cmds:
-      - kubectl create ns {{.env}} --dry-run=client -o yaml | kubectl label --local -f - policy.sigstore.dev/include=true -o yaml | kubectl apply -f -
-
-  delete:
-    desc: Delete k8s manifests
-    cmds:
-      - task: delete:app
-      - task: delete:data
-      - task: delete:migration
-      - task: delete:bootstrap
-  
-  delete:migration:
-    desc: Delete k8s manifests for migration only
-    preconditions:
-      - sh: test -d "deploy/migration/.overlays/{{.env}}"
-        msg: "Directory does not exist: 'deploy/migration/.overlays/{{.env}}'"
-    cmds:
-      - kubectl delete -k deploy/migration/.overlays/{{.env}} --ignore-not-found
-
-  delete:app:
-    desc: Delete k8s manifests for app only
-    cmds:
-      - kubectl delete -k deploy/app/overlays/{{.env}} --ignore-not-found
-
-  delete:bootstrap:
-    desc: Delete k8s manifests for bootstrap only
-    cmds:
-      - kubectl delete -k deploy/bootstrap/overlays/{{.env}} --ignore-not-found
-
-  delete:data:
-    desc: Delete k8s manifests for data only
-    cmds:
-      - kubectl delete -k deploy/data/overlays/{{.env}} --ignore-not-found
-
-  delete:namespace:
-    desc: Delete k8s namespace
-    cmds:
-      - kubectl delete ns {{.env}}
-
-  delete:pvc:
-    desc: Delete k8s PersistentVolumeClaims
-    cmds:
-      - kubectl delete pvc --all -n {{.env}}
-
-  get:
-    desc: Get all resources
-    cmds:
-      - kubectl get all -A
-
-  logs:
-    desc: Get backend logs
-    cmds:
-      - kubectl logs -f deploy/backend
-
-  restart:
-    desc: Restart backend and frontend pods
-    cmds:
-      - task: restart:backend
-      - task: restart:frontend
-
-  restart:backend:
-    desc: Restart backend pods
-    cmds:
-      - kubectl rollout restart deployment backend -n {{.env}}
-
-  restart:frontend:
-    desc: Restart frontend pods
-    cmds:
-      - kubectl rollout restart deployment frontend -n {{.env}}
-
-  wait:
-    internal: true
+    # kubectl wait --for=create needs kubectl 1.32 or later: poll instead
     requires:
-      vars:
-        - kind
-        - name
-    vars:
-      cond_field: '{{.cond_field | default "condition"}}'
-      namespace: "{{.namespace | default .env}}"
-      condition: '{{.condition | default "Ready"}}'
-      timeout: '{{.timeout | default 60}}'
+      vars: [RESOURCE, TIMEOUT]
     cmds:
       - |
-        echo "Waiting {{.kind}}/{{.name}}..."
-
-        end=$(($(date +%s) + {{.timeout}}))
-
-        while [ "$(date +%s)" -lt "$end" ]; do
-          if kubectl get {{.kind}} {{.name}} -n {{.namespace}} >/dev/null 2>&1; then
-            kubectl wait --for={{.cond_field}}={{.condition}} {{.kind}}/{{.name}} -n {{.namespace}} --timeout={{.timeout}}s
-            exit $?
-          fi
-
-          sleep 1
+        i=0
+        until kubectl get -n {{.NS}} {{.RESOURCE}} > /dev/null 2>&1; do
+          i=$((i + 2))
+          if [ $i -gt {{.TIMEOUT}} ]; then echo "{{.RESOURCE}} was not created within {{.TIMEOUT}}s"; exit 1; fi
+          sleep 2
         done
 
-        echo "Timeout waiting for {{.kind}}/{{.name}} to be created."
-        exit 1
-  
+  # ------------------------------------------------------------- migration
+  apply:migration:
+    desc: "Run the migration Job (gorm and mongodb) and wait until it completes; MIGRATION_TAG=<tag> for another image tag than latest"
+    cmds:
+      # a Job's pod template is immutable: each run starts from a new Job
+      - kubectl delete job -n {{.NS}} -l app.kubernetes.io/component=migration --ignore-not-found --wait=true
+      - >-
+        kubectl kustomize {{.DEPLOY_DIR}}/migration/overlays/{{.OVERLAY}}
+        | sed -e 's#demo-backend-migrate:latest#demo-backend-migrate:{{.MIGRATION_TAG}}#'
+        | kubectl apply -f -
+      - |
+        # Complete or Failed, whichever comes first (kubectl wait takes one)
+        i=0
+        while [ $i -lt 150 ]; do
+          i=$((i + 1))
+          state=$(kubectl get job -n {{.NS}} migration -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}')
+          case "$state" in
+            *Complete*) echo "migration completed"; exit 0 ;;
+            *Failed*) kubectl logs -n {{.NS}} job/migration --all-containers --tail=30; echo "migration failed"; exit 1 ;;
+          esac
+          sleep 2
+        done
+        echo "migration did not finish within 5 minutes"; exit 1
+
+  # ------------------------------------------------------------- app
+  apply:app:
+    desc: "The backend, the frontend and the Gateway (waits until they are ready)"
+    cmds:
+      - task: :envoy:install
+      - kubectl apply -k {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}}
+      - cmd: kubectl rollout restart -n {{.NS}} deployment/backend deployment/frontend
+        if: '{{if eq .RESTART "true"}}true{{else}}false{{end}}'
+      - kubectl rollout status -n {{.NS}} deployment/backend --timeout=300s
+      - kubectl rollout status -n {{.NS}} deployment/frontend --timeout=300s
+      - kubectl wait -n {{.NS}} --for=condition=Programmed gateway/eg --timeout=180s
+
+  # ------------------------------------------------------------- secrets
   # Checks whether an environment variable is set, without printing its value.
   # Defaults to DOCKERHUB_PAT (see secret:dockerhub), e.g. before creating the
   # pull secret: task k8s:test:env  or  task k8s:test:env env_var=OTHER_VAR
@@ -212,29 +146,144 @@ tasks:
   # are private, and it also lifts the anonymous pull rate limit).
   #
   # Flow: DOCKERHUB_PAT (shell env or .env, loaded by taskfile.yaml dotenv)
-  #   -> this task creates Secret "dockerhub-secret" in namespace {{.env}}
+  #   -> this task creates Secret "dockerhub-secret" in namespace {{.NS}}
   #   -> ServiceAccount "app" lists it in imagePullSecrets
   #      (deploy/bootstrap/base/service-account.yaml)
   #   -> backend, frontend and migration pods run as "app", so kubelet uses
   #      the secret when pulling their images.
   #
-  # Run once per namespace: task k8s:secret:dockerhub env=local
-  # It is skipped if the secret already exists, so after rotating the token,
-  # delete the secret first: kubectl delete secret dockerhub-secret -n <env>
+  # k8s:apply:bootstrap runs it; without DOCKERHUB_PAT it is skipped (public
+  # images pull anonymously). It is skipped if the secret already exists, so
+  # after rotating the token, delete the secret first:
+  #   kubectl delete secret dockerhub-secret -n {{.NS}}
   # Never commit the token (.env is git-ignored).
   secret:dockerhub:
-    desc: "Create dockerhub secret"
+    desc: "Create the image pull secret dockerhub-secret from DOCKERHUB_PAT (skipped without it)"
     status:
-      - kubectl get secret dockerhub-secret -n {{.env}}
+      - kubectl get secret dockerhub-secret -n {{.NS}}
     vars:
       username: '{{.username | default "thorlin"}}'
-    preconditions:
-      - sh: test -n "$DOCKERHUB_PAT"
-        msg: "Environment variable DOCKERHUB_PAT is not set. Please set it before running this task."
     cmds:
-      - | 
-        kubectl create secret docker-registry dockerhub-secret \
-          --docker-server=https://index.docker.io/v1/ \
-          --docker-username={{.username}} \
-          --docker-password="$DOCKERHUB_PAT" \
-          -n {{.env}}
+      # a check in the command, not a precondition: Task checks those even
+      # when status says the secret is already there
+      - cmd: |
+          if [ -z "$DOCKERHUB_PAT" ]; then
+            echo "DOCKERHUB_PAT is not set: no image pull secret, the images are pulled anonymously"
+            exit 0
+          fi
+          kubectl create secret docker-registry dockerhub-secret \
+            --docker-server=https://index.docker.io/v1/ \
+            --docker-username={{.username}} \
+            --docker-password="$DOCKERHUB_PAT" \
+            -n {{.NS}}
+
+  # ------------------------------------------------------------- inspect
+  status:
+    desc: What runs in {{.NS}}
+    cmds:
+      - >-
+        kubectl get all,pvc,certificate,gateway,httproute,udproute,mongodbcommunity,redisreplication,redissentinel
+        -n {{.NS}}
+
+  logs:
+    desc: "Follow the backend's logs (every pod), e.g. task k8s:logs -- --since=10m"
+    cmds:
+      - kubectl logs -f -n {{.NS}} -l app.kubernetes.io/name=backend --prefix --max-log-requests 10 {{.CLI_ARGS}}
+
+  restart:
+    desc: Restart the backend and frontend pods (they pull the latest images again)
+    cmds:
+      - task: restart:backend
+      - task: restart:frontend
+
+  restart:backend:
+    desc: Restart the backend pods
+    cmds:
+      - kubectl rollout restart deployment backend -n {{.NS}}
+      - kubectl rollout status deployment backend -n {{.NS}} --timeout=300s
+
+  restart:frontend:
+    desc: Restart the frontend pods
+    cmds:
+      - kubectl rollout restart deployment frontend -n {{.NS}}
+      - kubectl rollout status deployment frontend -n {{.NS}} --timeout=300s
+
+  # ------------------------------------------------------------- remove
+  delete:app:
+    desc: Delete the app (backend, frontend, the Gateway and its GatewayClass)
+    cmds:
+      # ignore_error: a kind whose CRD is gone (k8s:delete:all run again) stops kubectl
+      - cmd: kubectl delete -k {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}} --ignore-not-found --wait=true
+        ignore_error: true
+
+  delete:migration:
+    desc: Delete the migration Job with its ConfigMap and Secret
+    cmds:
+      - kubectl delete job -n {{.NS}} -l app.kubernetes.io/component=migration --ignore-not-found --wait=true
+      - cmd: kubectl delete -k {{.DEPLOY_DIR}}/migration/overlays/{{.OVERLAY}} --ignore-not-found --wait=true
+        ignore_error: true
+
+  delete:data:
+    desc: Delete the data stores (their PVCs, the data, stay)
+    cmds:
+      # while the operators run: they remove the resources' finalizers
+      # ignore_error: a kind whose CRD is gone (k8s:delete:all run again) stops kubectl
+      - cmd: kubectl delete -k {{.DEPLOY_DIR}}/data/overlays/{{.OVERLAY}} --ignore-not-found --wait=true
+        ignore_error: true
+
+  delete:bootstrap:
+    desc: "Delete the bootstrap objects: the Certificate (its Secret tls-cert-secret stays, so the next apply needs no new one), the issuers, the image policy, the ServiceAccount"
+    cmds:
+      # ignore_error: a kind whose CRD is gone (k8s:delete:all run again) stops kubectl
+      - cmd: kubectl delete -k {{.DEPLOY_DIR}}/bootstrap/overlays/{{.OVERLAY}} --ignore-not-found --wait=true
+        ignore_error: true
+
+  delete:
+    desc: "Remove the project but its data: the app, the migration, the data stores, the MongoDB operator and the bootstrap objects. The namespace stays with the PVCs (MySQL's, MongoDB's, Redis's data, used again by the next k8s:apply), tls-cert-secret and dockerhub-secret. k8s:delete:all removes those too"
+    cmds:
+      # the Gateway first, so Envoy Gateway removes its Envoy
+      - task: delete:app
+      - task: delete:migration
+      - task: delete:data
+      - task: :mongodb-op:uninstall
+      - task: delete:bootstrap
+
+  delete:all:
+    desc: "Remove everything k8s:apply installed at once: the project (k8s:delete), the {{.NS}} namespace with its data, the project's cluster-scoped objects and ACME accounts, the MongoDB operator's CRDs, redis-operator and the sigstore policy-controller. ADDONS=true also removes the shared cert-manager and Envoy Gateway with their CRDs (the Gateway API's too), which other projects on the cluster may use"
+    prompt: "This deletes the project's data (MySQL, MongoDB, Redis) and its certificate, redis-operator and the sigstore policy-controller{{if eq .ADDONS \"true\"}}, and also cert-manager, Envoy Gateway and the Gateway API CRDs{{end}}. Continue?"
+    cmds:
+      - task: delete
+      # the namespace, with its PVCs: the data goes
+      - kubectl delete ns {{.NS}} --ignore-not-found --wait=true
+      # left by a delete cut short
+      - kubectl delete clusterissuer {{.CLUSTER_ISSUERS}} --ignore-not-found 2>/dev/null || true
+      - kubectl delete gatewayclass {{.PROJECT}} --ignore-not-found 2>/dev/null || true
+      - kubectl delete clusterimagepolicy {{.PROJECT}}-image-policy --ignore-not-found 2>/dev/null || true
+      # the issuers' ACME account keys, in cert-manager's namespace
+      - kubectl delete secret -n cert-manager {{.CLUSTER_ISSUERS}} --ignore-not-found 2>/dev/null || true
+      - task: :mongodb-op:crds:delete
+      - task: :redis-op:uninstall
+      - task: :sigstore:uninstall
+      - task: delete:addons
+        if: '{{if eq .ADDONS "true"}}true{{else}}false{{end}}'
+
+  delete:addons:
+    internal: true
+    cmds:
+      - cmd: helm uninstall eg -n envoy-gateway-system --wait
+        ignore_error: true
+      - kubectl delete ns envoy-gateway-system --ignore-not-found --wait=true
+      - cmd: helm uninstall cert-manager -n cert-manager --wait
+        ignore_error: true
+      # with the namespace goes the Cloudflare token
+      - kubectl delete ns cert-manager --ignore-not-found --wait=true
+      # helm uninstall keeps CRDs (and the objects of every project in them)
+      - |
+        crds=""
+        for c in $(kubectl get crd -o name); do
+          case "$c" in
+            *.gateway.envoyproxy.io|*.gateway.networking.k8s.io|*.gateway.networking.x-k8s.io|*.cert-manager.io|*.acme.cert-manager.io)
+              crds="$crds $c" ;;
+          esac
+        done
+        if [ -n "$crds" ]; then kubectl delete --ignore-not-found $crds; fi

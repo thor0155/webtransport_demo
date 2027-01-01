@@ -5,7 +5,7 @@ metadata:
 spec:
   secretName: tls-cert-secret
   issuerRef:
-    name: letsencrypt-dns
+    name: webtransport-demo-letsencrypt-staging
     kind: ClusterIssuer
   dnsNames:
     - "wt.example.com"

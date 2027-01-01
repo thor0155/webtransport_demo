@@ -6,7 +6,7 @@ metadata:
   labels:
     app.kubernetes.io/name: frontend
     app.kubernetes.io/component: web
-    app.kubernetes.io/part-of: chat-demo
+    app.kubernetes.io/part-of: webtransport-demo
 
 spec:
   replicas: 1
@@ -29,7 +29,7 @@ spec:
       labels:
         app.kubernetes.io/name: frontend
         app.kubernetes.io/component: web
-        app.kubernetes.io/part-of: chat-demo
+        app.kubernetes.io/part-of: webtransport-demo
 
     spec:
       terminationGracePeriodSeconds: 30

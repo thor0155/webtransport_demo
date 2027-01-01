@@ -1,75 +1,22 @@
-services:
+# webtransport-demo — local full stack.
+#   task docker:infra     # data stores only (profile infra)
+#   task docker:forward   # port-forward the data stores to 127.0.0.1 (for `go run`)
+#   task docker:up        # build, then data stores, migration, backend, frontend
+#   task docker:down      # stop (keeps the data)   task docker:reset  # also deletes the data
+# Data stores publish no ports: reach them with `task docker:mysql|mongo|redis`
+# (docker exec) or `task docker:forward`.
+# Passwords default to development values; override them in the root .env
+# (Task loads it and hands the values to docker compose).
 
-  # nats:
-  #   image: nats:2.12-alpine
-  #   command: ["-m", "8222"] # 8222: monitoring endpoint
-  #   ports:
-  #     - "4222:4222"
-  #     - "8222:8222"
-  #   networks:
-  #     - mylab
+name: webtransport-demo
 
-  backend_migrate:
-    image: demo-backend-migrate:${BACKEND_MIGRATE_TAG:-latest}
-    build:
-      context: ./backend
-      dockerfile: Dockerfile.migrate
-      args:
-        ENV_NAME: ${BACKEND_MIGRATE_ENV_NAME:-production}
-        BUILD_VERSION: ${BACKEND_MIGRATE_BUILD_VERSION:-v0.0.0}
-        BUILD_DATE: ${BACKEND_MIGRATE_BUILD_DATE:-unknown}
-        BUILD_COMMIT: ${BACKEND_MIGRATE_BUILD_COMMIT:-unknown}
-        BUILD_BRANCH: ${BACKEND_MIGRATE_BUILD_BRANCH:-unknown}
-    environment:
-      - LOG_LEVEL=debug
-    networks:
-      - mylab
-    command: ["migrate"]
-    restart: "no"
-
-  backend_server:
-    image: demo-backend-server:${BACKEND_SERVER_TAG:-latest}
-    build:
-      context: ./backend
-      dockerfile: Dockerfile.server
-      args:
-        ENV_NAME: ${BACKEND_SERVER_ENV_NAME:-production}
-        BUILD_VERSION: ${BACKEND_SERVER_BUILD_VERSION:-v0.0.0}
-        BUILD_DATE: ${BACKEND_SERVER_BUILD_DATE:-unknown}
-        BUILD_COMMIT: ${BACKEND_SERVER_BUILD_COMMIT:-unknown}
-        BUILD_BRANCH: ${BACKEND_SERVER_BUILD_BRANCH:-unknown}
-    ports:
-      - "8080:8080"
-      - "8443:8443/udp"
-    environment:
-      - REALTIME_WEBTRANSPORT_USE_SELF_CERT=true
-      - MQ_NATS_URLS=nats://nats:4222
-      - GIN_MODE=test
-      - LOG_LEVEL=debug
-      - HTTP_CORS_ENABLED=true
-      - DB_MONGODB_USERNAME=root
-      - DB_MONGODB_PASSWORD=root
-    # depends_on:
-    #   - nats
-    networks:
-      - mylab
-
-  frontend:
-    image: demo-frontend:${TAG:-latest}
-    build:
-      context: ./frontend
-    ports:
-      - "5173:80"
-    depends_on:
-      - backend_server
-    environment:
-      - WEBTRANSPORT_ENDPOINT=https://localhost:8443/webtransport
-      - WEBTRANSPORT_USE_CERT_HASH=true
-      - API_BASE_URL=http://localhost:8080
-    networks:
-      - mylab
-
-networks:
-  mylab:
-    name: mylab
-    external: true
+# One file per part of the stack, in compose/. A part may use what another
+# declares (depends_on): they are one project. app/ is each one's project
+# directory, so their relative paths are the same as here.
+include:
+  - path: compose/infra.yaml
+    project_directory: .
+  - path: compose/backend.yaml
+    project_directory: .
+  - path: compose/web.yaml
+    project_directory: .

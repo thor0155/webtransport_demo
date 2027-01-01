@@ -1,0 +1,83 @@
+# Data stores (profiles infra and backend): MySQL, MongoDB (a one-member
+# replica set, as the backend expects rs0), Redis and NATS. The service names
+# are the hosts of configs/server.yaml and migrate.yaml (mysql, mongo, redis,
+# nats), so the images run with their defaults.
+# Included by ../docker-compose.yaml, with app/ as the project directory.
+
+services:
+  mysql:
+    image: mysql:8.4
+    profiles: [infra, backend]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_dev_pw}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-demo}
+      TZ: UTC
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # The backend signs in (anonymous connections are refused) and names the
+  # replica set rs0. A replica set with authentication needs a key file, even
+  # with one member: made at each start, as only members read it. Inline, not
+  # a mounted script, so a checkout with CRLF line endings still runs.
+  mongo:
+    image: mongo:8.0
+    profiles: [infra, backend]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-root_dev_pw}
+    entrypoint:
+      - bash
+      - -c
+      - |
+        head -c 756 /dev/urandom | base64 > /tmp/mongo.key
+        chmod 400 /tmp/mongo.key
+        chown mongodb:mongodb /tmp/mongo.key
+        exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/mongo.key --bind_ip_all
+    volumes:
+      - mongo-data:/data/db
+    # Initiates the replica set the first time (its member is mongo:27017, the
+    # name other containers reach it by), then is healthy once it is primary.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --eval
+          "try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }) }
+          quit(db.hello().isWritablePrimary ? 0 : 1)"
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    profiles: [infra, backend]
+    # a cache for presence only: nothing to keep across restarts
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-redis_dev_pw}", "--save", "", "--appendonly", "no"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-redis_dev_pw} # redis-cli signs in with it
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Core pub/sub for the realtime broker (no JetStream); 8222: monitoring.
+  nats:
+    image: nats:2.12-alpine
+    profiles: [infra, backend]
+    command: ["-m", "8222"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8222/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  mysql-data:
+  mongo-data:

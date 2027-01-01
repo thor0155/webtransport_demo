@@ -6,7 +6,7 @@ metadata:
   labels:
     app.kubernetes.io/name: backend
     app.kubernetes.io/component: api
-    app.kubernetes.io/part-of: chat-demo
+    app.kubernetes.io/part-of: webtransport-demo
 
 spec:
   type: ClusterIP

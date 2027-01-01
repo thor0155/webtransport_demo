@@ -1,8 +1,20 @@
+# `go run` on this machine, with configs/*.local.yaml (127.0.0.1): start the
+# data stores with task docker:infra and task docker:forward first. The
+# credentials and database names are compose's (app/compose/infra.yaml),
+# overridden by the same names in .env.
 version: "3"
+
+env:
+  DB_MYSQL_PASSWORD: '{{.MYSQL_ROOT_PASSWORD | default "root_dev_pw"}}'
+  DB_MYSQL_DBNAME: '{{.MYSQL_DATABASE | default "demo"}}'
+  DB_MONGODB_USERNAME: '{{.MONGO_ROOT_USERNAME | default "root"}}'
+  DB_MONGODB_PASSWORD: '{{.MONGO_ROOT_PASSWORD | default "root_dev_pw"}}'
+  DB_MONGODB_DBNAME: demo
+  DB_REDIS_PASSWORD: '{{.REDIS_PASSWORD | default "redis_dev_pw"}}'
 
 tasks:
   run:
-    desc: Run Go backend (migrate + server) locally
+    desc: Run Go backend (migrate + server) locally, against the data stores of task docker:infra and docker:forward
     cmds:
       - task: run:migrate
       - task: run:server

@@ -1,0 +1,57 @@
+# The backend (profile backend): the migration (gorm, then mongodb) and the
+# server. The data stores they depend on are in infra.yaml.
+# Included by ../docker-compose.yaml, with app/ as the project directory.
+
+x-backend-build-args: &backend-build-args
+  ENV_NAME: ${APP_ENV_NAME:-production}
+  BUILD_VERSION: ${BUILD_VERSION:-v0.0.0}
+  BUILD_DATE: ${BUILD_DATE:-unknown}
+  BUILD_COMMIT: ${BUILD_COMMIT:-unknown}
+  BUILD_BRANCH: ${BUILD_BRANCH:-unknown}
+
+# The data stores' credentials, the same values as infra.yaml's.
+x-db-env: &db-env
+  LOG_LEVEL: ${LOG_LEVEL:-debug}
+  DB_MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_dev_pw}
+  DB_MYSQL_DBNAME: ${MYSQL_DATABASE:-demo}
+  DB_MONGODB_USERNAME: ${MONGO_ROOT_USERNAME:-root}
+  DB_MONGODB_PASSWORD: ${MONGO_ROOT_PASSWORD:-root_dev_pw}
+
+services:
+  backend-migrate:
+    image: demo-backend-migrate:${TAG:-latest}
+    profiles: [backend]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.migrate
+      args: *backend-build-args
+    command: ["migrate"] # every migration: gorm, then mongodb
+    environment: *db-env
+    depends_on:
+      mysql: { condition: service_healthy }
+      mongo: { condition: service_healthy }
+    restart: "no"
+
+  backend-server:
+    image: demo-backend-server:${TAG:-latest}
+    profiles: [backend]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.server
+      args: *backend-build-args
+    environment:
+      <<: *db-env
+      POD_NAME: backend
+      GIN_MODE: ${GIN_MODE:-debug}
+      HTTP_CORS_ENABLED: "true"
+      DB_REDIS_PASSWORD: ${REDIS_PASSWORD:-redis_dev_pw}
+      # a self-signed certificate: the browser trusts it by its hash
+      # (the frontend's WEBTRANSPORT_USE_CERT_HASH)
+      REALTIME_WEBTRANSPORT_USE_SELF_CERT: "true"
+    ports:
+      - "8080:8080"
+      - "8443:8443/udp"
+    depends_on:
+      backend-migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      nats: { condition: service_healthy }
