@@ -1,3 +1,7 @@
+# The services at <service>.K8S_DOMAIN: wt (WebTransport), api, app. K8S_DOMAIN
+# is a placeholder the k8s tasks replace (webtransport-demo.thorlinlab.cc
+# unless .env sets another); the hosts file points them at 127.0.0.1
+# (task k8s:hosts prints the line).
 namespace: webtransport-demo
 
 generatorOptions:
@@ -12,20 +16,45 @@ patches:
       kind: Deployment
       name: backend
       
+  # Values a pod reads once, at its start, so a change to them needs new pods.
+  # k8s:apply puts them in place of the placeholders, and a new value in the
+  # pod template rolls the Deployment out:
+  # - the backend's WebTransport loads the certificate (tls-cert-secret) when
+  #   it starts: TLS_CERT_SUM is its checksum, a new certificate (another
+  #   ISSUER, another domain) gets new pods
+  # - the frontend writes config.js from frontend-config (the domain) when it
+  #   starts
+  - target: { kind: Deployment, name: backend }
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: { webtransport-demo/tls-cert: TLS_CERT_SUM }
+  - target: { kind: Deployment, name: frontend }
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: { webtransport-demo/domain: K8S_DOMAIN }
+
   - path: patch-frontend-image.yaml
     target:
       kind: Deployment
       name: frontend
       
-  - path: patch-api-httproute-hostnames.yaml
-    target:
-      kind: HTTPRoute
-      name: api-route
-      
-  - path: patch-app-httproute-hostnames.yaml
-    target:
-      kind: HTTPRoute
-      name: app-route
+  - target: { kind: Gateway, name: eg }
+    patch: |-
+      - op: add
+        path: /spec/listeners/0/hostname
+        value: "*.K8S_DOMAIN"
+  - target: { kind: HTTPRoute, name: api-route }
+    patch: |-
+      - op: replace
+        path: /spec/hostnames
+        value: ["api.K8S_DOMAIN"]
+  - target: { kind: HTTPRoute, name: app-route }
+    patch: |-
+      - op: replace
+        path: /spec/hostnames
+        value: ["app.K8S_DOMAIN"]
 
 secretGenerator:
   - name: backend-secret
@@ -52,6 +81,6 @@ configMapGenerator:
 
   - name: frontend-config
     literals:
-      - WEBTRANSPORT_ENDPOINT=https://wt.thorlinlab.cc:8443/webtransport
-      - API_BASE_URL=https://api.thorlinlab.cc/api 
+      - WEBTRANSPORT_ENDPOINT=https://wt.K8S_DOMAIN:8443/webtransport
+      - API_BASE_URL=https://api.K8S_DOMAIN/api
 

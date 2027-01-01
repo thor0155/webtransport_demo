@@ -4,8 +4,10 @@
 # the webtransport-demo prefix. The manifests are deploy/*/overlays/<env>
 # (env=local by default).
 #   task k8s:apply       deploy everything in order, waiting for each step
+#                        (ISSUER=staging: an untrusted certificate, see below)
 #   task k8s:upgrade     k8s:apply, then restart the apps on the new latest images
 #   task k8s:status      what runs in the namespace
+#   task k8s:hosts       the hosts file line for the services
 #   task k8s:delete      remove the project but its data (the PVCs) and certificate
 #   task k8s:delete:all  remove everything the project installed, data included
 #                        (ADDONS=true: also the shared cert-manager and Envoy Gateway)
@@ -14,12 +16,32 @@
 # Add-ons: cert-manager and Envoy Gateway are shared cluster add-ons (other
 # projects may use them); redis-operator and the sigstore policy-controller
 # run in their own namespaces; the MongoDB operator runs in {{.NS}}.
+# The services are https://<service>.$K8S_DOMAIN (wt, api, app), one wildcard
+# certificate *.$K8S_DOMAIN; K8S_DOMAIN defaults to webtransport-demo.thorlinlab.cc
+# in the Cloudflare zone K8S_DNS_ZONE (thorlinlab.cc), .env may set others.
+# The hosts file points them at 127.0.0.1 (task k8s:hosts prints the line).
+# The certificate comes from Let's Encrypt production (trusted, which
+# WebTransport needs; 5 certificates a week for the same names) unless
+# ISSUER=staging (untrusted, no tight limits: WebTransport cannot connect,
+# the pages and the API work). Changing it issues a new one.
 version: "3"
 
 vars:
   OVERLAY: "{{.env}}"
   CERT: my-cert-keygen
+  # the certificate's issuer: staging or production
+  ISSUER: '{{.ISSUER | default "production"}}'
   MIGRATION_TAG: '{{.MIGRATION_TAG | default "latest"}}'
+  # the bootstrap and app overlays hold the placeholders K8S_DOMAIN and
+  # K8S_DNS_ZONE: the domain goes in their place (plain words, as sed from
+  # Git Bash mangles brackets and braces Task hands it on Windows)
+  DOMAIN: '{{.K8S_DOMAIN | default (print .PROJECT ".thorlinlab.cc")}}'
+  DNS_ZONE: '{{.K8S_DNS_ZONE | default "thorlinlab.cc"}}'
+  FILL_DOMAIN: sed -e 's/K8S_DNS_ZONE/{{.DNS_ZONE}}/g' -e 's/K8S_DOMAIN/{{.DOMAIN}}/g'
+  # the Secret of the certificate (the Certificate's secretName)
+  TLS_SECRET: tls-cert-secret
+  # the services under K8S_DOMAIN
+  HOSTS: wt api app
   # the project's cluster-scoped objects
   CLUSTER_ISSUERS: "{{.PROJECT}}-letsencrypt-staging {{.PROJECT}}-letsencrypt-production"
 
@@ -41,6 +63,24 @@ tasks:
       - task: apply:app
         vars: { RESTART: "true" }
 
+  domain:
+    desc: Check the services' domain (K8S_DOMAIN) and its Cloudflare zone (K8S_DNS_ZONE)
+    internal: true
+    preconditions:
+      - sh: '{{if regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$" .DOMAIN}}true{{else}}false{{end}}'
+        msg: "K8S_DOMAIN ({{.DOMAIN}}) is not a domain: e.g. K8S_DOMAIN=webtransport-demo.example.com in .env (see .env.example)"
+      - sh: '{{if regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$" .DNS_ZONE}}true{{else}}false{{end}}'
+        msg: "K8S_DNS_ZONE ({{.DNS_ZONE}}) is not a domain: put the Cloudflare zone K8S_DOMAIN is in into .env, e.g. K8S_DNS_ZONE=example.com"
+      - sh: '{{if or (eq .DOMAIN .DNS_ZONE) (hasSuffix (print "." .DNS_ZONE) .DOMAIN)}}true{{else}}false{{end}}'
+        msg: "K8S_DOMAIN ({{.DOMAIN}}) is not in the zone K8S_DNS_ZONE ({{.DNS_ZONE}}): the services are <service>.K8S_DOMAIN, e.g. K8S_DOMAIN={{.PROJECT}}.{{.DNS_ZONE}}"
+
+  hosts:
+    desc: Print the hosts file line that points the services (<service>.K8S_DOMAIN) at the local cluster
+    deps: [domain]
+    cmds:
+      - cmd: echo "127.0.0.1 {{range $i, $h := splitList " " .HOSTS}}{{if $i}} {{end}}{{$h}}.{{$.DOMAIN}}{{end}}"
+        silent: true
+
   namespace:
     desc: "Create the {{.NS}} namespace: only signed images of the registry run in it (sigstore policy-controller)"
     cmds:
@@ -49,7 +89,15 @@ tasks:
 
   # ------------------------------------------------------------- bootstrap
   apply:bootstrap:
-    desc: "The namespace, the image policy, the issuers and the TLS certificate (waits until it is issued), the image pull secret"
+    desc: "The namespace, the image policy, the issuers and the TLS certificate (waits until it is issued), the image pull secret; ISSUER=staging for an untrusted certificate without the tight limits"
+    vars:
+      BOOTSTRAP: '{{.OVERLAY}}{{if eq .ISSUER "production"}}-production{{end}}'
+    preconditions:
+      - sh: '[ "{{.ISSUER}}" = staging ] || [ "{{.ISSUER}}" = production ]'
+        msg: "ISSUER is staging or production, not {{.ISSUER}}"
+      - sh: test -d {{.DEPLOY_DIR}}/bootstrap/overlays/{{.BOOTSTRAP}}
+        msg: "There is no overlay deploy/bootstrap/overlays/{{.BOOTSTRAP}} for env={{.OVERLAY}} ISSUER={{.ISSUER}}"
+    deps: [domain]
     cmds:
       # one after another: cert-manager's webhook must run before the
       # ClusterIssuers are applied, the policy-controller's before the pods
@@ -57,8 +105,13 @@ tasks:
       - task: :cert:install
       - task: namespace
       - task: secret:dockerhub
-      - kubectl apply -k {{.DEPLOY_DIR}}/bootstrap/overlays/{{.OVERLAY}}
-      # DNS-01 waits for the TXT record to propagate: a few minutes
+      # changing the issuer makes cert-manager issue the certificate again
+      # (the domain changing does too)
+      - kubectl kustomize {{.DEPLOY_DIR}}/bootstrap/overlays/{{.BOOTSTRAP}} | {{.FILL_DOMAIN}} | kubectl apply -f -
+      # DNS-01 waits for the TXT record to propagate: a few minutes. Right
+      # after a change (another issuer or domain) the old Ready=True does not
+      # count: kubectl wait takes a condition only when its observedGeneration
+      # is the Certificate's generation, so it waits for the new certificate
       - kubectl wait -n {{.NS}} --for=condition=Ready certificate/{{.CERT}} --timeout=600s
 
   # ------------------------------------------------------------- data
@@ -120,10 +173,17 @@ tasks:
 
   # ------------------------------------------------------------- app
   apply:app:
-    desc: "The backend, the frontend and the Gateway (waits until they are ready)"
+    desc: "The backend, the frontend and the Gateway at <service>.K8S_DOMAIN (waits until they are ready)"
+    deps: [domain]
+    vars:
+      # the certificate the backend loads at its start: a new one (another
+      # ISSUER or domain, a renewal) rolls the backend out (see the overlay)
+      TLS_CERT:
+        sh: kubectl get secret -n {{.NS}} {{.TLS_SECRET}} -o jsonpath='{.data.tls\.crt}' 2>/dev/null || true
+      TLS_CERT_SUM: '{{if .TLS_CERT}}{{.TLS_CERT | sha256sum | trunc 16}}{{else}}none{{end}}'
     cmds:
       - task: :envoy:install
-      - kubectl apply -k {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}}
+      - kubectl kustomize {{.DEPLOY_DIR}}/app/overlays/{{.OVERLAY}} | {{.FILL_DOMAIN}} | sed -e 's/TLS_CERT_SUM/{{.TLS_CERT_SUM}}/g' | kubectl apply -f -
       - cmd: kubectl rollout restart -n {{.NS}} deployment/backend deployment/frontend
         if: '{{if eq .RESTART "true"}}true{{else}}false{{end}}'
       - kubectl rollout status -n {{.NS}} deployment/backend --timeout=300s

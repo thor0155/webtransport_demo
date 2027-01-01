@@ -50,7 +50,7 @@ WebTransport requires a valid (or trusted) TLS certificate even for local develo
 - **[Kustomize](https://kustomize.io/)** (bundled with `kubectl apply -k`)
 - **[Envoy Gateway](https://gateway.envoyproxy.io/)** — installed via Task (`task envoy:install`), provides the Gateway API implementation with HTTP + UDP listeners
 - **[cert-manager](https://cert-manager.io/)** `v1.21+` — installed via Task (`task cert:install`), issues TLS certificates via Let's Encrypt
-- **A Cloudflare account and API token** — used by cert-manager's DNS-01 solver to issue certificates for the `thorlinlab.cc` zone (see [Cloudflare setup](#cloudflare-setup) below)
+- **A Cloudflare account and API token** — used by cert-manager's DNS-01 solver to issue certificates in the `thorlinlab.cc` zone (see [Cloudflare setup](#cloudflare-setup) below)
 - MongoDB Kubernetes Operator and Redis Operator (Helm-based) — installed via Task, used by the `data` overlay for local/dev data stores
 
 ## Directory Structure
@@ -173,7 +173,14 @@ Everything of the project lives in the **`webtransport-demo`** namespace; its cl
 
 ### Cloudflare setup
 
-Kubernetes TLS certificates are issued by cert-manager using a Let's Encrypt `ClusterIssuer` with a **Cloudflare DNS-01** solver, scoped to the `thorlinlab.cc` zone (see `deploy/bootstrap/base/cluster-issuer-production.yaml`). You'll need:
+The services are `https://<service>.<K8S_DOMAIN>`: `wt` (WebTransport), `api` and `app`. One wildcard certificate `*.<K8S_DOMAIN>` covers them all, issued by cert-manager using a Let's Encrypt `ClusterIssuer` with a **Cloudflare DNS-01** solver in the zone `K8S_DNS_ZONE`.
+
+| Variable (`.env`) | Default | |
+|---|---|---|
+| `K8S_DOMAIN` | `webtransport-demo.thorlinlab.cc` | the services' domain: `api.webtransport-demo.thorlinlab.cc`, … |
+| `K8S_DNS_ZONE` | `thorlinlab.cc` | the Cloudflare zone `K8S_DOMAIN` is in |
+
+The overlays hold the placeholders `K8S_DOMAIN` and `K8S_DNS_ZONE` (`deploy/bootstrap/overlays/local`, `deploy/app/overlays/local`); `task k8s:apply` puts the values in their place. You'll need:
 
 1. A Cloudflare API token with `Zone:DNS:Edit` permission for your zone.
 2. Export it before running the bootstrap task (or place it in a root `.env` file, which Task loads automatically):
@@ -188,20 +195,26 @@ Kubernetes TLS certificates are issued by cert-manager using a Let's Encrypt `Cl
    task cert:apitoken   # creates the cloudflare-api-token secret in the cert-manager namespace
    ```
 
-If you're deploying to your own domain instead of `thorlinlab.cc`, update the hostnames in:
-- `deploy/bootstrap/base/certificate.yaml`
-- `deploy/bootstrap/base/cluster-issuer-*.yaml`
-- `deploy/app/base/gateway/gateway.yaml`, `http-route.yaml`
-- `app/frontend/.env.production`
+To use your own domain, set `K8S_DOMAIN` and `K8S_DNS_ZONE` in `.env` (and `app/frontend/.env.production`, the built-in fallback of the frontend image; the pods get theirs from `frontend-config`).
 
 ### Deploy everything
 
 ```bash
-task k8s:apply
+task k8s:apply                     # trusted certificate from Let's Encrypt production (the default)
+task k8s:apply ISSUER=staging      # an untrusted one from Let's Encrypt staging
 ```
 
+The certificate's issuer:
+
+| `ISSUER` | Overlay | Browsers trust it | Limits |
+|---|---|---|---|
+| `production` (default) | `deploy/bootstrap/overlays/local-production` | yes | 5 certificates a week for the same names |
+| `staging` | `deploy/bootstrap/overlays/local` | no | none to worry about |
+
+WebTransport needs production: with staging the pages and the API work (after the browser warning), but the WebTransport connection fails. Over QUIC the browser accepts no certificate it does not trust, and the certificate-hash way around it (`serverCertificateHashes`, the frontend's `/cert`, which the compose stack's self-signed certificate uses) takes only certificates valid for at most 14 days, where Let's Encrypt's are valid for longer. Staging suits trying the deployment out without using up production's limit. Changing `ISSUER` makes cert-manager issue the certificate again, and `k8s:apply` waits until it is.
+
 This will, in order, waiting until each step is ready:
-1. Install the sigstore policy-controller and cert-manager (if missing), create the namespace and the image pull secret (from `DOCKERHUB_PAT`, if set), apply the `ClusterIssuer`s + `Certificate` and wait until it is issued (bootstrap).
+1. Install the sigstore policy-controller and cert-manager (if missing), create the namespace and the image pull secret (from `DOCKERHUB_PAT`, if set), apply the `ClusterIssuer`s + `Certificate` (from the `ISSUER`) and wait until it is issued (bootstrap).
 2. Install the Redis Operator / MongoDB operator and apply the MySQL/MongoDB/Redis/NATS manifests (data).
 3. Run the migration Job (a new one each time) and wait until it completes.
 4. Install Envoy Gateway (if missing) and deploy the `backend` / `frontend` Deployments, Services, `Gateway`, `HTTPRoute`s and `UDPRoute` (app).
@@ -209,13 +222,14 @@ This will, in order, waiting until each step is ready:
 Useful variants (`env=<overlay>` picks another overlay than `local`):
 
 ```bash
-task k8s:apply:bootstrap
+task k8s:apply:bootstrap ISSUER=staging      # only the certificate (and the rest of bootstrap)
 task k8s:apply:data
 task k8s:apply:migration MIGRATION_TAG=v1
 task k8s:apply:app
 task k8s:upgrade                   # apply, then restart the apps on the new latest images
 
 task k8s:status                    # what runs in the namespace
+task k8s:hosts                     # the hosts file line for the services
 task k8s:logs                      # follow the backend pods' logs
 task k8s:restart                   # rolling restart backend + frontend
 task k8s:delete                    # remove the project but its data (PVCs) and certificate
@@ -238,28 +252,27 @@ task k8s:apply
 ### Networking overview
 
 - **Gateway** (`deploy/app/base/gateway/gateway.yaml`) exposes:
-  - an **HTTPS** listener on `443` for `*.thorlinlab.cc`, terminating TLS with the cert-manager–issued certificate.
+  - an **HTTPS** listener on `443` for `*.<K8S_DOMAIN>`, terminating TLS with the cert-manager–issued certificate.
   - a **UDP** listener on `8443` dedicated to WebTransport/QUIC traffic.
-- **HTTPRoute**s route `api.thorlinlab.cc/api/*` → `backend:8080` and `app.thorlinlab.cc/app/*` → `frontend:80`.
+- **HTTPRoute**s route `api.<K8S_DOMAIN>/api/*` → `backend:8080` and `app.<K8S_DOMAIN>/app/*` → `frontend:80`.
+- WebTransport connects to `https://wt.<K8S_DOMAIN>:8443/webtransport`.
 - **UDPRoute** routes WebTransport UDP traffic → `backend:8443`.
 
 ### Local domain testing
 
-To exercise the Kubernetes deployment against `thorlinlab.cc`-style hostnames from your machine, point them at your cluster's ingress IP in your hosts file, e.g.:
+The names are not in public DNS: point them at the cluster in your hosts file (Docker Desktop serves the Gateway on `127.0.0.1`; the hosts file has no wildcards, so each service gets its name). `task k8s:hosts` prints the line:
 
 ```
-<cluster-ip>  app.thorlinlab.cc
-<cluster-ip>  api.thorlinlab.cc
-<cluster-ip>  wt.thorlinlab.cc
+127.0.0.1 wt.webtransport-demo.thorlinlab.cc api.webtransport-demo.thorlinlab.cc app.webtransport-demo.thorlinlab.cc
 ```
 
-Then verify:
+Then verify (add `-k` with the staging certificate):
 
 ```bash
-curl https://api.thorlinlab.cc/api/healthz
+curl https://api.webtransport-demo.thorlinlab.cc/api/healthz
 ```
 
-and open `https://app.thorlinlab.cc/app/` in a browser to use the chat UI end-to-end against the cluster.
+and open `https://app.webtransport-demo.thorlinlab.cc/app/` in a browser to use the chat UI end-to-end against the cluster.
 
 ## Configuration Reference
 
@@ -292,7 +305,7 @@ and open `https://app.thorlinlab.cc/app/` in a browser to use the chat UI end-to
 
 | Variable | Description |
 |---|---|
-| `VITE_WEBTRANSPORT_ENDPOINT` | Full WebTransport URL (e.g. `https://wt.thorlinlab.cc/webtransport`) |
+| `VITE_WEBTRANSPORT_ENDPOINT` | Full WebTransport URL (e.g. `https://wt.webtransport-demo.thorlinlab.cc:8443/webtransport`) |
 | `VITE_API_BASE_URL` | Base URL for REST calls to the backend |
 | `VITE_WEBTRANSPORT_USE_CERT_HASH` | Trust server cert by hash instead of CA validation (dev only) |
 | `VITE_WEBTRANSPORT_CERT_HASH` | The certificate hash to pin, when the above is enabled |

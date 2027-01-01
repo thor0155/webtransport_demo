@@ -1,12 +1,12 @@
+# One wildcard certificate for every service of the project:
+# <service>.K8S_DOMAIN (wt, api, app). K8S_DOMAIN is a placeholder the k8s
+# tasks replace (webtransport-demo.thorlinlab.cc unless .env sets another).
+# Its issuer is Let's Encrypt staging (base), which k8s:apply ISSUER=staging
+# uses; the local-production overlay (the default) switches it to production
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: my-cert-keygen
 spec:
-  issuerRef:
-    name: webtransport-demo-letsencrypt-production
-    kind: ClusterIssuer
   dnsNames:
-    - "wt.thorlinlab.cc"
-    - "api.thorlinlab.cc"
-    - "app.thorlinlab.cc"
+    - "*.K8S_DOMAIN"

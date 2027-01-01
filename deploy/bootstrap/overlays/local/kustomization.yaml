@@ -1,3 +1,5 @@
+# K8S_DOMAIN and K8S_DNS_ZONE are placeholders: the k8s tasks put the values
+# of .env (or their defaults) in their place when they apply.
 namespace: webtransport-demo
 
 generatorOptions:
@@ -25,4 +27,4 @@ patches:
     patch: |-
       - op: replace
         path: /spec/acme/solvers/0/selector/dnsZones/0
-        value: thorlinlab.cc
+        value: K8S_DNS_ZONE
