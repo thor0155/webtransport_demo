@@ -37,7 +37,7 @@ spec:
       containers:
         - name: web
 
-          image: demo-frontend:latest
+          image: webtransport-demo-frontend:latest
           imagePullPolicy: IfNotPresent
 
           ports:

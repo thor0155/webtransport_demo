@@ -36,7 +36,7 @@ vars:
   IMAGE_TAG: '{{.IMAGE_TAG | default "latest"}}'
   MIGRATION_TAG: '{{.MIGRATION_TAG | default .IMAGE_TAG}}'
   # the overlays name the images :latest: the tag goes in its place
-  FILL_TAG: sed -e 's#/demo-backend-server:latest#/demo-backend-server:{{.IMAGE_TAG}}#' -e 's#/demo-frontend:latest#/demo-frontend:{{.IMAGE_TAG}}#'
+  FILL_TAG: sed -e 's#/webtransport-demo-backend-server:latest#/webtransport-demo-backend-server:{{.IMAGE_TAG}}#' -e 's#/webtransport-demo-frontend:latest#/webtransport-demo-frontend:{{.IMAGE_TAG}}#'
   # the bootstrap and app overlays hold the placeholders K8S_DOMAIN and
   # K8S_DNS_ZONE: the domain goes in their place (plain words, as sed from
   # Git Bash mangles brackets and braces Task hands it on Windows)
@@ -160,7 +160,7 @@ tasks:
       - kubectl delete job -n {{.NS}} -l app.kubernetes.io/component=migration --ignore-not-found --wait=true
       - >-
         kubectl kustomize {{.DEPLOY_DIR}}/migration/overlays/{{.OVERLAY}}
-        | sed -e 's#demo-backend-migrate:latest#demo-backend-migrate:{{.MIGRATION_TAG}}#'
+        | sed -e 's#webtransport-demo-backend-migrate:latest#webtransport-demo-backend-migrate:{{.MIGRATION_TAG}}#'
         | kubectl apply -f -
       - |
         # Complete or Failed, whichever comes first (kubectl wait takes one)

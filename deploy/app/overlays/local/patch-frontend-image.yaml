@@ -7,6 +7,6 @@ spec:
     spec:
       containers:
         - name: web
-          image: docker.io/thorlin/demo-frontend:latest
+          image: docker.io/thorlin/webtransport-demo-frontend:latest
           imagePullPolicy: Always
           # imagePullPolicy: IfNotPresent

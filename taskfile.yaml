@@ -5,7 +5,7 @@ dotenv:
 
 vars:
   version: '{{.version | default "latest"}}'
-  package: '{{.package | default "demo-backend-server"}}'
+  package: '{{.package | default "webtransport-demo-backend-server"}}'
   repository: '{{.repository | default "docker.io/thorlin"}}'
   # the Kustomize overlay k8s:* deploys (deploy/*/overlays/<env>)
   env: '{{.env | default "local"}}'

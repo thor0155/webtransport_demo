@@ -11,8 +11,8 @@ resources:
   - ../../base
 
 images:
-  - name: demo-backend-migrate
-    newName: docker.io/thorlin/demo-backend-migrate
+  - name: webtransport-demo-backend-migrate
+    newName: docker.io/thorlin/webtransport-demo-backend-migrate
     newTag: latest
 
 # the same values as the backend's (deploy/app/overlays/local)

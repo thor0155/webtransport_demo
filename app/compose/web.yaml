@@ -5,7 +5,7 @@
 
 services:
   frontend:
-    image: demo-frontend:${TAG:-latest}
+    image: webtransport-demo-frontend:${TAG:-latest}
     profiles: [web]
     build: ./frontend
     environment:
