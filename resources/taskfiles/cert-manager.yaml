@@ -36,15 +36,24 @@ tasks:
       - kubectl get pods -n cert-manager
       - kubectl get clusterissuer
 
+  # Each time: the Secret follows DNS_API_TOKEN, so a rotated token takes
+  # effect at the next apply. Without a token (unset, or still the
+  # .env.example placeholder your_...) an existing Secret stays as it is.
   apitoken:
-    desc: "Store the Cloudflare API token cert-manager answers DNS-01 with (DNS_API_TOKEN, from the environment or .env; Zone:DNS:Edit)"
-    status:
-      - kubectl get secret cloudflare-api-token -n cert-manager
+    desc: "Create or update the Cloudflare API token cert-manager answers DNS-01 with (DNS_API_TOKEN, from the environment or .env; Zone:DNS:Edit)"
     cmds:
-      # a check in the command, not a precondition: Task checks those even
-      # when status says the secret is already there. The token goes on
-      # kubectl's command line from the environment, never from a template.
-      - cmd: >-
-          test -n "$DNS_API_TOKEN" || { echo "DNS_API_TOKEN is not set, put it in .env or the environment"; exit 1; }
-        silent: true
-      - kubectl create secret generic cloudflare-api-token -n cert-manager --from-literal=api-token="$DNS_API_TOKEN"
+      # The token goes on kubectl's command line from the environment, never
+      # from a template; server-side apply keeps no copy of it in an annotation.
+      - cmd: |
+          case "$DNS_API_TOKEN" in
+            ""|your_*)
+              if kubectl get secret cloudflare-api-token -n cert-manager > /dev/null 2>&1; then
+                echo "DNS_API_TOKEN is not set: cert-manager keeps the cloudflare-api-token it has"
+                exit 0
+              fi
+              echo "DNS_API_TOKEN is not set: put the Cloudflare API token (Zone:DNS:Edit) in .env or the environment"
+              exit 1 ;;
+          esac
+          kubectl create secret generic cloudflare-api-token -n cert-manager \
+            --from-literal=api-token="$DNS_API_TOKEN" --dry-run=client -o yaml \
+            | kubectl apply --server-side --force-conflicts --field-manager=task -f -

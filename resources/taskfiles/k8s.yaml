@@ -156,30 +156,33 @@ tasks:
   #   -> backend, frontend and migration pods run as "app", so kubelet uses
   #      the secret when pulling their images.
   #
-  # k8s:apply:bootstrap runs it; without DOCKERHUB_PAT it is skipped (public
-  # images pull anonymously). It is skipped if the secret already exists, so
-  # after rotating the token, delete the secret first:
-  #   kubectl delete secret dockerhub-secret -n {{.NS}}
+  # k8s:apply:bootstrap runs it, each time: the Secret follows DOCKERHUB_PAT,
+  # so a rotated or corrected token takes effect at the next apply. Without a
+  # token (unset, or still the .env.example placeholder your_...) there is no
+  # Secret, and the images are pulled anonymously: kubelet never falls back
+  # to anonymous pulls once a pull secret is given, so a wrong one would stop
+  # every pull (401).
   # Never commit the token (.env is git-ignored).
   secret:dockerhub:
-    desc: "Create the image pull secret dockerhub-secret from DOCKERHUB_PAT (skipped without it)"
-    status:
-      - kubectl get secret dockerhub-secret -n {{.NS}}
+    desc: "Create or update the image pull secret dockerhub-secret from DOCKERHUB_PAT; without it (or with the your_... placeholder) remove it, so the images are pulled anonymously"
     vars:
       username: '{{.username | default "thorlin"}}'
     cmds:
-      # a check in the command, not a precondition: Task checks those even
-      # when status says the secret is already there
       - cmd: |
-          if [ -z "$DOCKERHUB_PAT" ]; then
-            echo "DOCKERHUB_PAT is not set: no image pull secret, the images are pulled anonymously"
-            exit 0
-          fi
+          case "$DOCKERHUB_PAT" in
+            ""|your_*)
+              echo "DOCKERHUB_PAT is not set: no image pull secret, the images are pulled anonymously"
+              kubectl delete secret dockerhub-secret -n {{.NS}} --ignore-not-found
+              exit 0 ;;
+          esac
+          # server-side apply: creates it or updates it, with no copy of the
+          # token in a last-applied annotation
           kubectl create secret docker-registry dockerhub-secret \
             --docker-server=https://index.docker.io/v1/ \
             --docker-username={{.username}} \
             --docker-password="$DOCKERHUB_PAT" \
-            -n {{.NS}}
+            -n {{.NS}} --dry-run=client -o yaml \
+            | kubectl apply --server-side --force-conflicts --field-manager=task -f -
 
   # ------------------------------------------------------------- inspect
   status:
