@@ -100,10 +100,15 @@ jobs:
             repo="$NAMESPACE/${image%%:*}"
             docker tag "$image" "$repo:$VERSION"
             docker push --quiet "$repo:$VERSION"
-            # the signature belongs to the digest, so :latest below is signed too
-            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$repo:$VERSION")
-            cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$digest"
-            echo "pushed and signed $digest"
+            # the signature belongs to the digest, so :latest below is signed too.
+            # The digest of this repository's push: the loaded image has others
+            # (the local name's, no registry), which cosign would look up as
+            # docker.io/library/<name>
+            digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:$VERSION" | grep -m1 -E "^(docker\.io/)?${repo}@sha256:") \
+              || { echo "::error::no digest of $repo after the push"; exit 1; }
+            ref="docker.io/$repo@${digest#*@}"
+            cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$ref"
+            echo "pushed and signed $ref"
           done
 
       # latest follows the newest release: the highest tag that is not a
