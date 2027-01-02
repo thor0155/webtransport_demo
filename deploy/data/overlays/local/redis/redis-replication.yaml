@@ -4,6 +4,13 @@ metadata:
   name: redis-replication
 spec:
   clusterSize: 2
+  # the redis image's user: the operator's init container (uid 65532 by
+  # default) writes the config into /etc/redis, which redis-server must be able
+  # to rewrite (resources/redis-operator/values.yaml, GenerateConfigInInitContainer)
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
   kubernetesConfig:
     image: quay.io/opstree/redis:v7.2.13
     imagePullPolicy: IfNotPresent

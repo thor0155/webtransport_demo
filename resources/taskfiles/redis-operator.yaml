@@ -10,8 +10,12 @@ vars:
 
 tasks:
   install:
-    desc: Install OT-CONTAINER-KIT/redis-operator, or upgrade it to REDIS_OPERATOR_CHART_VERSION, unless it runs that version
+    desc: Install OT-CONTAINER-KIT/redis-operator, or upgrade it to REDIS_OPERATOR_CHART_VERSION or to a changed values.yaml, unless it runs both
     dir: "{{.REDIS_DIR}}"
+    # runs when either is out of date: the release's chart version (status)
+    # or values.yaml since the last run here (sources, checksum in .task/)
+    sources:
+      - values.yaml
     status:
       - >-
         helm list -n redis-operator --filter '^redis-operator$' -o yaml | grep -q 'chart: redis-operator-{{.REDIS_OPERATOR_CHART_VERSION}}$'
