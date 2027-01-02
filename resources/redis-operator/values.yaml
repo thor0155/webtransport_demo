@@ -10,3 +10,13 @@ redisOperator:
     limits:
       cpu: 200m
       memory: 512Mi
+
+# The Redis and Sentinel configs are written once per pod by the operator's
+# init container, and the containers start redis-server/redis-sentinel on
+# them directly. Without it the redis-sentinel image's entrypoint appends
+# "sentinel monitor" to /etc/redis/sentinel.conf, an emptyDir that survives
+# container restarts: the second start of a container finds the master
+# twice ("Duplicate master name") and crash-loops until the pod is deleted.
+# https://github.com/OT-CONTAINER-KIT/redis-operator/issues/1917
+featureGates:
+  GenerateConfigInInitContainer: true

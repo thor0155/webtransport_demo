@@ -4,6 +4,13 @@ metadata:
   name: redis-sentinel
 spec:
   clusterSize: 1
+  # the redis image's user: the operator's init container (uid 65532 by
+  # default) writes the config into /etc/redis, which redis-sentinel must be able
+  # to rewrite (resources/redis-operator/values.yaml, GenerateConfigInInitContainer)
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
   redisSentinelConfig:
     redisReplicationName: redis-replication # 對應上面 RedisReplication 的 metadata.name
     masterGroupName: mymaster
